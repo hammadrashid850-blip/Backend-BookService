@@ -1,15 +1,15 @@
 require('dotenv').config();
 const { createClient } = require('@supabase/supabase-js');
 
-const supabaseUrl = process.env.SUPABASE_URL;
-const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+const supabaseUrl = (process.env.SUPABASE_URL || '').trim();
+const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+const supabaseAnonKey = (process.env.SUPABASE_ANON_KEY || '').trim();
 
 if (!supabaseUrl || !supabaseKey) {
-  console.log('❌ SUPABASE_URL ya SUPABASE_SERVICE_ROLE_KEY .env me nahi mila!');
-  console.log('Check karo .env me ye 3 lines hain ya nahi:');
-  console.log('SUPABASE_URL=https://tqbghuvacdcltnpjvdac.supabase.co');
-  console.log('SUPABASE_ANON_KEY=...');
-  console.log('SUPABASE_SERVICE_ROLE_KEY=...');
+  console.log('❌ SUPABASE_URL ya SUPABASE_SERVICE_ROLE_KEY nahi mili!');
+  console.log('Northflank me Env wali jagah me daalo, Build arguments me nahi!');
+  console.log('URL mili:', supabaseUrl ? 'HAAN' : 'NAHI');
+  console.log('KEY mili:', supabaseKey ? 'HAAN' : 'NAHI');
 }
 
 const supabase = createClient(supabaseUrl, supabaseKey, {
