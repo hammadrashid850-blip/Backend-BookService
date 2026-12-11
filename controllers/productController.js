@@ -1,5 +1,5 @@
-const supabase = require('../config/supabase'); // NAYA
-const { uploadBase64ToSupabase } = require('../config/supabaseStorage'); // NAYA - Pics ke liye
+const supabase = require('../config/supabase');
+const { uploadBase64ToSupabase } = require('../config/supabaseStorage');
 
 const MAX_PRODUCTS_PER_SHOP = parseInt(process.env.MAX_PRODUCTS_PER_SHOP) || 50;
 
@@ -59,7 +59,6 @@ const resolveShopOwner = async ({ ownerPhone, productId, contactPhone }) => {
   };
 };
 
-// Product ko Frontend wale format me badalna
 const fixProductForShow = (p) => {
   if (!p) return p;
   const obj = { ...p };
@@ -94,7 +93,6 @@ const fixProductForShow = (p) => {
 
 const cleanCity = (c) => (typeof c === 'string' ? c.trim() : '');
 
-// Supabase Storage se Pic Delete karne ka Helper - URL se Path nikal kar Delete karta hai
 const deletePicFromStorage = async (url) => {
   try {
     if (!url || typeof url !== 'string') return;
@@ -127,17 +125,13 @@ exports.addProduct = async (req, res) => {
     const { name, price, stock, category, image, images, phone, ownerPhone, contactNumber, contactPhone, city, cityName, shopCity, productNumber, productNo, number, description, desc } = req.body;
     const loggedInPhone = normalizePhone(ownerPhone || phone);
     if (!name || !price || !loggedInPhone) return res.status(400).json({ message: "Name, Price aur Login phone zaroori hai" });
-
     const finalCity = cleanCity(city || cityName || shopCity || "");
     console.log('📍 Product Add - City:', finalCity);
-
-    // 50 Product Limit Check
     const variants = phoneVariants(loggedInPhone);
     const { count } = await supabase.from('products').select('*', { count: 'exact', head: true }).in('phone', variants);
     if (count >= MAX_PRODUCTS_PER_SHOP) {
       return res.status(400).json({ message: `Limit Khatam! Ek Shop par sirf ${MAX_PRODUCTS_PER_SHOP} Product add kar sakte ho` });
     }
-
     let finalNumber = Number(productNumber || productNo || number) || 0;
     if (!finalNumber) {
       const { data: allProducts } = await supabase.from('products').select('product_number').in('phone', variants).order('product_number', { ascending: false }).limit(1);
@@ -147,19 +141,12 @@ exports.addProduct = async (req, res) => {
     } else {
       console.log('🔢 Frontend se Product Number aaya:', finalNumber);
     }
-
     const finalDesc = String(description || desc || "").trim();
-
-    // ===== FIX - 2 Pics nahi banengi, sirf 1 banegi, wahi Show hogi =====
-    // Agar image aur images[0] dono same hain to sirf 1 dafa Upload karo, 2 dafa nahi
-    // Pehle saari Pics ko ek List me jama karo, Duplicate hatao, phir sirf 1 dafa Upload karo
     let allRawImages = [];
     if (image) allRawImages.push(image);
     if (Array.isArray(images)) allRawImages.push(...images);
-    // Duplicate Base64 hata do - Wahi Pic 2 dafa Upload na ho
     allRawImages = [...new Set(allRawImages.filter(Boolean))];
     console.log('📸 Product Pics - Total Unique:', allRawImages.length);
-
     let finalImages = [];
     for (const img of allRawImages) {
       if (img && img.startsWith('data:image')) {
@@ -170,7 +157,6 @@ exports.addProduct = async (req, res) => {
       }
     }
     let finalPicUrl = finalImages[0] || "";
-
     const { data: product, error } = await supabase.from('products').insert([{
       name, price, stock: stock || 0, category: category || '',
       pic_url: finalPicUrl,
@@ -183,44 +169,54 @@ exports.addProduct = async (req, res) => {
       product_number: finalNumber,
       description: finalDesc,
     }]).select().single();
-
     if (error) throw new Error(error.message);
-
     try {
       await supabase.from('users').update({ last_seen: new Date().toISOString() }).in('phone', variants);
     } catch (e) {}
-
     res.json({ message: "Product add ho gaya", product: fixProductForShow(product) });
   } catch (e) {
     res.status(500).json({ message: e.message });
   }
 };
 
+// ===== FIX 1 - Customer wala - City DB me filter, JS me nahi =====
 exports.getAllProducts = async (req, res) => {
   try {
     const city = cleanCity(req.query.city || "");
     console.log('📍 getAllProducts - City Filter:', city || 'KOI FILTER NAHI - SAARE BHEJ RAHE HAIN');
-    const { data, error } = await supabase.from('products').select('*').order('created_at', { ascending: false });
+    let query = supabase
+      .from('products')
+      .select('id,name,price,stock,category,pic_url,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status')
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (city) {
+      query = query.eq('city', city);
+    }
+    const { data, error } = await query;
     if (error) throw new Error(error.message);
     let products = (data || []).map(fixProductForShow);
-    if (city) {
-      const lowerCity = city.toLowerCase();
-      products = products.filter(p => (p.city || '').toLowerCase() === lowerCity);
-    }
     res.json({ products });
   } catch (e) {
     res.status(500).json({ message: e.message });
   }
 };
 
+// ===== FIX 2 - Shop wala - ASLI FIX =====
+// Pehle {products: [...]} bhejta tha, App ko lagta tha khaali hai, phir dobara getAllProducts chalata tha
+// Ab seedha list bhejega, phone + owner_phone dono me dhoondega, sirf zaroori columns lega
 exports.getShopProducts = async (req, res) => {
   try {
     const { phone } = req.query;
-    if (!phone) return res.json({ products: [] });
+    if (!phone) return res.json([]);
     const variants = phoneVariants(phone);
-    const { data, error } = await supabase.from('products').select('*').in('phone', variants).order('created_at', { ascending: false });
+    const { data, error } = await supabase
+      .from('products')
+      .select('id,name,price,stock,category,pic_url,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status')
+      .or(`phone.in.(${variants.join(',')}),owner_phone.in.(${variants.join(',')})`)
+      .order('created_at', { ascending: false })
+      .limit(100);
     if (error) throw new Error(error.message);
-    res.json({ products: (data || []).map(fixProductForShow) });
+    res.json((data || []).map(fixProductForShow));
   } catch (e) {
     res.status(500).json({ message: e.message });
   }
@@ -269,7 +265,6 @@ exports.updateProduct = async (req, res) => {
     if (body.description !== undefined || body.desc !== undefined) {
       body.description = String(body.description || body.desc || "").trim();
     }
-    // Pic agar base64 hai to Storage par daalo - Purani Pic bhi Delete karo taake Orphan na bane
     if (body.image && body.image.startsWith('data:image')) {
       try {
         const { data: old } = await supabase.from('products').select('pic_url').eq('id', req.params.id).maybeSingle();
@@ -284,11 +279,9 @@ exports.updateProduct = async (req, res) => {
       } catch (e) {}
       body.pic_url = await uploadBase64ToSupabase(body.pic_url, 'products');
     }
-    // Purane wale extra fields hata do
     delete body._id; delete body.productNumber; delete body.productNo; delete body.number;
     delete body.cityName; delete body.shopCity; delete body.ownerPhone; delete body.contactNumber; delete body.contactPhone;
     delete body.image; delete body.images; delete body.desc; delete body.createdAt;
-
     const { data: product, error } = await supabase.from('products').update(body).eq('id', req.params.id).select().single();
     if (error) throw new Error(error.message);
     if (!product) return res.status(404).json({ message: "Product nahi mila" });
@@ -302,8 +295,6 @@ exports.deleteProduct = async (req, res) => {
   try {
     const { data: product } = await supabase.from('products').select('*').eq('id', req.params.id).maybeSingle();
     if (!product) return res.status(404).json({ message: "Product nahi mila" });
-    // ===== FIX - Pehle Storage se Pic Delete karo, phir Database se Product =====
-    // Warna Pic Orphan ban kar Storage me pari rehti hai, phir Shop Delete par bhi nahi milti
     const picUrl = product.pic_url || product.image || product.photo || "";
     if (picUrl) await deletePicFromStorage(picUrl);
     if (Array.isArray(product.images)) {
@@ -368,7 +359,6 @@ exports.rateShop = async (req, res) => {
   }
 };
 
-// FIX - Top Rated Shops - Ab Naam / Phone / Gmail / Pic sab aayega
 exports.getTopRatedShops = async (req, res) => {
   try {
     const { data: ratings } = await supabase.from('shop_ratings').select('*').order('avg_rating', { ascending: false }).order('total_count', { ascending: false }).limit(10);
@@ -380,7 +370,6 @@ exports.getTopRatedShops = async (req, res) => {
       if (!user) {
         shops.push({
           ...shop,
-          // 👇 NAYA - 3 Star Wala Admin Logic - User nahi mila to 0 Star
           adminStars: 0,
           admin_stars: 0,
           name: shop.shop_name || 'Shop Owner',
@@ -410,7 +399,6 @@ exports.getTopRatedShops = async (req, res) => {
       }
       shops.push({
         ...shop,
-        // 👇 NAYA - 3 Star Wala Admin Logic - Users Table se Admin Star lo
         adminStars: user.admin_stars || 0,
         admin_stars: user.admin_stars || 0,
         owner_phone: user.phone,
@@ -418,7 +406,6 @@ exports.getTopRatedShops = async (req, res) => {
         shop_name: user.name,
         shop_pic: user.photo,
         shop_email: user.email,
-        // Dono naam bhej diye - Admin Panel ko jo chahiye wo mil jayega
         name: user.name || shop.shop_name || 'Shop Owner',
         phone: user.phone || shop.shop_phone || '',
         email: user.email || shop.shop_email || '',
@@ -439,9 +426,6 @@ exports.getTopRatedShops = async (req, res) => {
   }
 };
 
-// ===== NAYA - 3 STAR WALA ADMIN LOGIC - Yahan se Shuru =====
-// Admin Panel: 3 Khali Star -> Click -> Alert "Aap Star Dena Chahte Hain Kya?" -> OK -> Yahan Save hoga
-// App: Shop ke Profile me Yahi 3 Star dikhenge - Jitne Admin ne diye, Utne Bhare hue
 exports.giveAdminStar = async (req, res) => {
   try {
     const phone = normalizePhone(req.body.phone || req.body.shopPhone || req.body.ownerPhone || '');
@@ -449,13 +433,10 @@ exports.giveAdminStar = async (req, res) => {
     if (!phone) return res.status(400).json({ success: false, message: 'Shop ka Phone nahi mila' });
     if (!stars || stars < 1) stars = 1;
     if (stars > 3) stars = 3;
-
     const user = await findUserByPhone(phone);
     if (!user) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
-
     const { data, error } = await supabase.from('users').update({ admin_stars: stars }).eq('phone', user.phone).select().single();
     if (error) throw new Error(error.message);
-
     console.log('⭐ Admin ne Star diya:', user.phone, stars);
     return res.json({ success: true, message: `${stars} Star De Diya Gaya ✓`, stars: data.admin_stars, adminStars: data.admin_stars, phone: data.phone });
   } catch (e) {
@@ -464,7 +445,6 @@ exports.giveAdminStar = async (req, res) => {
   }
 };
 
-// App ke liye - Shop ke Profile me Admin wale 3 Star dikhane ke liye
 exports.getAdminStars = async (req, res) => {
   try {
     const phone = normalizePhone(req.params.phone || req.query.phone || '');
@@ -476,4 +456,3 @@ exports.getAdminStars = async (req, res) => {
     return res.status(500).json({ success: false, message: e.message });
   }
 };
-// ===== NAYA - 3 STAR WALA ADMIN LOGIC - Yahan Khatam =====
