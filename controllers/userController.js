@@ -1,39 +1,82 @@
-const supabase = require('../config/supabase'); // NAYA
-const { uploadBase64ToSupabase } = require('../config/supabaseStorage'); // NAYA - Pics ke liye
+const supabase = require('../config/supabase');
+const { uploadBase64ToSupabase } = require('../config/supabaseStorage');
 const bcrypt = require('bcryptjs');
 
-const TEST_MODE = false; // FIX - TEST OFF - Ab Asli 31 Din wala Lock chalega
+const TEST_MODE = false;
 const TOTAL_DAYS = 31;
-const TOTAL_MS = 31 * 24 * 60 * 60 * 1000; // FIX - 31 Din
+const TOTAL_MS = 31 * 24 * 60 * 60 * 1000;
 
-const normalizePhone = (phone) => {
-  if (!phone || typeof phone !== 'string') return '';
-  let s = phone.replace(/\D/g, '');
-  if (s.startsWith('0092')) s = '0' + s.slice(4);
-  else if (s.startsWith('92') && s.length === 12) s = '0' + s.slice(2);
-  if (s.length === 10 && !s.startsWith('0')) s = '0' + s;
-  return s;
-};
-
+// ===== PURE WORLD - Kisi bhi mulk ka number =====
+// Canonical format: CountryCode + LocalNumber, baghair + aur 0 ke
+// Misal: Pakistan 923001234567, India 916888988655, USA 12125551234, UK 447911123456
 const normalizeCountryCode = (code) => {
   if (!code) return '';
   let s = String(code).replace(/\D/g, '');
-  if (s.startsWith('0092')) s = s.slice(4);
-  else if (s.startsWith('92')) s = s.slice(2);
-  return '0';
+  if (s.startsWith('00')) s = s.slice(2);
+  return s; // "92", "91", "1", "44", "971" - jo bhi ho, waisa hi
+};
+
+const normalizePhone = (phone, countryCode) => {
+  if (!phone || typeof phone !== 'string') return '';
+  let s = phone.replace(/\D/g, '');
+  if (!s) return '';
+  // 0092... / 0091... -> 92... / 91...
+  if (s.startsWith('00')) s = s.slice(2);
+
+  const cc = normalizeCountryCode(countryCode);
+
+  // 1. Phone me pehle se hi CountryCode hai - Misal: 916888988655, 923001234567
+  // To waisa hi rakho, kuch mat badlo
+  if (cc && s.startsWith(cc) && s.length > 10) return s;
+
+  // 2. Phone 0 se shuru hai - Misal: 03001234567 (Pakistan purana format)
+  // 0 hata kar CountryCode lagao, agar CountryCode pata hai to, warna 92 maan lo (purana data)
+  if (s.startsWith('0')) {
+    if (cc) return cc + s.slice(1);
+    return '92' + s.slice(1); // Purana Pakistan data bachane ke liye
+  }
+
+  // 3. Phone sirf Local hai - Misal: 6888988655 (10 digit)
+  // CountryCode pata hai to usko aage lagao, nahi to waisa hi rakho
+  if (cc) return cc + s;
+
+  return s;
+};
+
+// Phone ke sare possible roop - Purana 0 wala bhi mil jaye, naya wala bhi
+const phoneVariants = (phone, countryCode) => {
+  if (!phone) return [];
+  const list = new Set();
+  const norm = normalizePhone(phone, countryCode);
+  list.add(norm);
+  list.add('+' + norm);
+  const cc = normalizeCountryCode(countryCode);
+  if (cc && norm.startsWith(cc)) {
+    const local = norm.slice(cc.length);
+    list.add(local);
+    list.add('0' + local);
+    list.add('00' + norm);
+  }
+  if (norm.startsWith('92') && norm.length === 12) {
+    list.add('0' + norm.slice(2));
+    list.add(norm.slice(2));
+  }
+  if (norm.startsWith('0')) {
+    list.add(norm.slice(1));
+    list.add('92' + norm.slice(1));
+  }
+  return [...list].filter(Boolean);
 };
 
 const publicUser = (user) => {
   if (!user) return null;
   const result = { ...user };
   delete result.pin;
-  // Frontend wale format me
   result._id = result.id;
   result.photo = result.photo || '';
   return result;
 };
 
-// Payment - Ab File me nahi, Supabase me
 const getPaymentFromDB = async () => {
   const { data } = await supabase.from('payment_settings').select('*').eq('id', 1).maybeSingle();
   if (!data) return { qr: '', whatsappNumber: '' };
@@ -47,36 +90,73 @@ const savePaymentToDB = async (qr, wa) => {
   await supabase.from('payment_settings').upsert(update, { onConflict: 'id' });
 };
 
-const validatePhoneFirstDigit = async (phone) => {
+// ===== PURE WORLD VALIDATION =====
+// Admin Panel me jo Country hai, usi ka Code + Length + First Digit check hoga
+const validatePhoneFirstDigit = async (phone, reqCountryCode) => {
   const { data: countries } = await supabase.from('countries').select('*').eq('is_active', true);
-  if (!countries || countries.length === 0) {
-    // Agar Countries Table me kuch nahi hai to check mat karo, aage jaane do
-    return null;
+  if (!countries || countries.length === 0) return null;
+
+  let matched = null;
+  const wanted = normalizeCountryCode(reqCountryCode);
+
+  // 1. Agar Frontend ne CountryCode bheja hai to usi se match karo - sabse pakka
+  if (wanted) {
+    matched = countries.find(c => normalizeCountryCode(c.code) === wanted);
   }
-  const matched = countries.find(c => {
-    const code = normalizeCountryCode(c.code);
-    return code && phone.startsWith(code);
-  });
+
+  // 2. Nahi bheja to phone ke shuru se match karo - sabse lambi code pehle (971, 92, 91, 1)
+  if (!matched) {
+    const sorted = [...countries].sort((a, b) => normalizeCountryCode(b.code).length - normalizeCountryCode(a.code).length);
+    matched = sorted.find(c => {
+      const code = normalizeCountryCode(c.code);
+      if (!code) return false;
+      if (phone.startsWith(code)) return true;
+      if (code === '92' && phone.startsWith('0')) return true; // Purana Pakistan
+      return false;
+    });
+  }
+
   if (!matched) return 'Phone number ka country code active Country record se match nahi hua';
+
   const allowed = String(matched.first_digit ?? matched.first_digits ?? '').replace(/[^0-9]/g, '');
   if (!allowed) return `${matched.name} ka First Digit rule AdminPanel me set nahi hai`;
-  let localNumber = phone.startsWith('0') ? phone.slice(1) : phone;
+
+  // Local number nikalo
+  let localNumber = phone;
+  const matchedCode = normalizeCountryCode(matched.code);
+  if (localNumber.startsWith(matchedCode)) localNumber = localNumber.slice(matchedCode.length);
+  else if (localNumber.startsWith('0')) localNumber = localNumber.slice(1);
+
+  // Length check - Admin Panel me jo phone_length hai wahi chalega
+  const expectedLen = matched.phone_length ? parseInt(matched.phone_length) : null;
+  if (expectedLen && localNumber.length !== expectedLen) {
+    return `${matched.name} ka Number ${expectedLen} digit ka hona chahiye`;
+  }
+
   if (!localNumber || !allowed.includes(localNumber.charAt(0))) {
     return `${matched.name} ka Number ${allowed.length > 1 ? allowed.split('').join(', ') + ' me se kisi ek' : allowed} se shuru hona chahiye`;
   }
   return null;
 };
 
-const getUserByPhone = async (phone) => {
-  const { data } = await supabase.from('users').select('*').eq('phone', phone).maybeSingle();
-  return data;
+const getUserByPhone = async (phone, countryCode) => {
+  const variants = phoneVariants(phone, countryCode);
+  // Pehle exact, phir sare variants
+  for (const v of variants) {
+    const { data } = await supabase.from('users').select('*').eq('phone', v).maybeSingle();
+    if (data) return data;
+  }
+  return null;
 };
+
+const getCountryCodeFromReq = (req) => req.body?.countryCode || req.body?.dialCode || req.body?.code || req.body?.callingCode || req.body?.country_code || '';
 
 exports.checkPhone = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Valid phone chahiye' });
-    const user = await getUserByPhone(phone);
+    const user = await getUserByPhone(phone, cc);
     res.json({
       success: true,
       exists: Boolean(user && user.pin),
@@ -90,13 +170,14 @@ exports.checkPhone = async (req, res) => {
 
 exports.savePhone = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Valid phone chahiye' });
-    const firstDigitError = await validatePhoneFirstDigit(phone);
+    const firstDigitError = await validatePhoneFirstDigit(phone, cc);
     if (firstDigitError) {
       return res.status(400).json({ success: false, message: firstDigitError });
     }
-    let user = await getUserByPhone(phone);
+    let user = await getUserByPhone(phone, cc);
     if (!user) {
       const { data, error } = await supabase.from('users').insert([{ phone }]).select().single();
       if (error) throw new Error(error.message);
@@ -115,23 +196,24 @@ exports.savePhone = async (req, res) => {
 
 exports.savePin = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const { pin } = req.body;
     if (!phone) return res.status(400).json({ success: false, message: 'Valid phone chahiye' });
-    const firstDigitError = await validatePhoneFirstDigit(phone);
+    const firstDigitError = await validatePhoneFirstDigit(phone, cc);
     if (firstDigitError) {
       return res.status(400).json({ success: false, message: firstDigitError });
     }
     if (typeof pin !== 'string' || !/^\d{4}$/.test(pin)) {
       return res.status(400).json({ success: false, message: '4 Digit PIN Chahiye' });
     }
-    let user = await getUserByPhone(phone);
+    let user = await getUserByPhone(phone, cc);
     if (user && user.pin) {
       return res.status(409).json({ success: false, message: 'Is number ka PIN pehle se bana hua hai' });
     }
     const hashedPin = await bcrypt.hash(pin, 10);
     if (user) {
-      const { data, error } = await supabase.from('users').update({ pin: hashedPin }).eq('phone', phone).select().single();
+      const { data, error } = await supabase.from('users').update({ pin: hashedPin }).eq('phone', user.phone).select().single();
       if (error) throw new Error(error.message);
       user = data;
     } else {
@@ -147,10 +229,11 @@ exports.savePin = async (req, res) => {
 
 exports.verifyPin = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const { pin } = req.body;
     if (!phone || !pin) return res.status(400).json({ success: false, message: 'Phone aur PIN dono chahiye' });
-    const user = await getUserByPhone(phone);
+    const user = await getUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ success: false, message: 'User nahi mila' });
     if (!user.pin) return res.status(400).json({ success: false, message: 'PIN bana hua nahi hai. Naya PIN banao.' });
     const isHashedPin = /^\$2[aby]\$/.test(user.pin);
@@ -158,7 +241,7 @@ exports.verifyPin = async (req, res) => {
     if (!isValidPin) return res.status(401).json({ success: false, message: 'Galat PIN. Purana PIN likho.' });
     if (!isHashedPin) {
       const hashed = await bcrypt.hash(pin, 10);
-      await supabase.from('users').update({ pin: hashed }).eq('phone', phone);
+      await supabase.from('users').update({ pin: hashed }).eq('phone', user.phone);
     }
     res.json({ success: true, message: 'PIN Sahi Hai', user: publicUser(user) });
   } catch (e) {
@@ -168,14 +251,17 @@ exports.verifyPin = async (req, res) => {
 
 exports.saveCity = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const { city, country } = req.body;
     const update = {};
     if (city !== undefined) update.city = city;
     if (country !== undefined) update.country = country;
-    const { data: user, error } = await supabase.from('users').update(update).eq('phone', phone).select().single();
-    if (error || !user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
-    res.json({ success: true, message: 'City Save Ho Gayi', user: publicUser(user) });
+    const user = await getUserByPhone(phone, cc);
+    if (!user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    const { data, error } = await supabase.from('users').update(update).eq('phone', user.phone).select().single();
+    if (error || !data) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    res.json({ success: true, message: 'City Save Ho Gayi', user: publicUser(data) });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
@@ -183,14 +269,17 @@ exports.saveCity = async (req, res) => {
 
 exports.saveName = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const { name, email } = req.body;
     const update = {};
     if (name !== undefined) update.name = name;
     if (email !== undefined) update.email = email;
-    const { data: user, error } = await supabase.from('users').update(update).eq('phone', phone).select().single();
-    if (error || !user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
-    res.json({ success: true, message: 'Name Save Ho Gaya', user: publicUser(user) });
+    const user = await getUserByPhone(phone, cc);
+    if (!user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    const { data, error } = await supabase.from('users').update(update).eq('phone', user.phone).select().single();
+    if (error || !data) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    res.json({ success: true, message: 'Name Save Ho Gaya', user: publicUser(data) });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
@@ -198,12 +287,15 @@ exports.saveName = async (req, res) => {
 
 exports.saveEmail = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const { email } = req.body;
     if (!phone || !email) return res.status(400).json({ success: false, message: 'Phone aur Email dono chahiye' });
-    const { data: user, error } = await supabase.from('users').update({ email }).eq('phone', phone).select().single();
-    if (error || !user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
-    res.json({ success: true, message: 'Email Save Ho Gayi', user: publicUser(user) });
+    const user = await getUserByPhone(phone, cc);
+    if (!user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    const { data, error } = await supabase.from('users').update({ email }).eq('phone', user.phone).select().single();
+    if (error || !data) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    res.json({ success: true, message: 'Email Save Ho Gayi', user: publicUser(data) });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
@@ -211,16 +303,18 @@ exports.saveEmail = async (req, res) => {
 
 exports.savePhoto = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     let { photo } = req.body;
     if (!phone || !photo) return res.status(400).json({ success: false, message: 'Phone aur Photo dono chahiye' });
-    // Photo agar base64 hai to pehle Supabase Storage par daalo, Link lo
     if (photo && photo.startsWith('data:image')) {
       photo = await uploadBase64ToSupabase(photo, 'profile');
     }
-    const { data: user, error } = await supabase.from('users').update({ photo }).eq('phone', phone).select().single();
-    if (error || !user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
-    res.json({ success: true, message: 'Photo Save Ho Gayi', user: publicUser(user) });
+    const user = await getUserByPhone(phone, cc);
+    if (!user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    const { data, error } = await supabase.from('users').update({ photo }).eq('phone', user.phone).select().single();
+    if (error || !data) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    res.json({ success: true, message: 'Photo Save Ho Gayi', user: publicUser(data) });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
@@ -228,12 +322,15 @@ exports.savePhoto = async (req, res) => {
 
 exports.saveRole = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const { role } = req.body;
     if (!phone || !role) return res.status(400).json({ success: false, message: 'Phone aur Role dono chahiye' });
-    const { data: user, error } = await supabase.from('users').update({ role, is_active: true, last_seen: new Date().toISOString() }).eq('phone', phone).select().single();
-    if (error || !user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
-    res.json({ success: true, message: 'Role Save Ho Gaya', user: publicUser(user) });
+    const user = await getUserByPhone(phone, cc);
+    if (!user) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    const { data, error } = await supabase.from('users').update({ role, is_active: true, last_seen: new Date().toISOString() }).eq('phone', user.phone).select().single();
+    if (error || !data) return res.status(404).json({ success: false, message: 'Pehle Phone Save Karo' });
+    res.json({ success: true, message: 'Role Save Ho Gaya', user: publicUser(data) });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
@@ -241,14 +338,14 @@ exports.saveRole = async (req, res) => {
 
 exports.saveProfile = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     let { name, email, photo, country, city, role } = req.body;
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
-    const firstDigitError = await validatePhoneFirstDigit(phone);
+    const firstDigitError = await validatePhoneFirstDigit(phone, cc);
     if (firstDigitError) {
       return res.status(400).json({ success: false, message: firstDigitError });
     }
-    // Photo agar base64 hai to Supabase Storage par daalo
     if (photo && photo.startsWith('data:image')) {
       photo = await uploadBase64ToSupabase(photo, 'profile');
     }
@@ -260,9 +357,9 @@ exports.saveProfile = async (req, res) => {
     if (city !== undefined) update.city = city;
     if (role !== undefined) update.role = role;
 
-    let user = await getUserByPhone(phone);
+    let user = await getUserByPhone(phone, cc);
     if (user) {
-      const { data, error } = await supabase.from('users').update(update).eq('phone', phone).select().single();
+      const { data, error } = await supabase.from('users').update(update).eq('phone', user.phone).select().single();
       if (error) throw new Error(error.message);
       user = data;
     } else {
@@ -278,9 +375,11 @@ exports.saveProfile = async (req, res) => {
 
 exports.heartbeat = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Valid phone chahiye' });
-    await supabase.from('users').update({ is_active: true, last_seen: new Date().toISOString() }).eq('phone', phone);
+    const user = await getUserByPhone(phone, cc);
+    if (user) await supabase.from('users').update({ is_active: true, last_seen: new Date().toISOString() }).eq('phone', user.phone);
     res.json({ success: true });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
@@ -300,32 +399,24 @@ exports.getActiveWorkers = async (req, res) => {
 
 exports.deleteAccount = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const email = req.body.email ? String(req.body.email).trim().toLowerCase() : '';
     if (!phone && !email) {
       return res.status(400).json({ success: false, message: 'Phone ya Email chahiye' });
     }
-    const phoneVariants = [];
-    if (phone) {
-      phoneVariants.push(phone);
-      if (phone.startsWith('92')) {
-        phoneVariants.push('0' + phone.slice(2));
-        phoneVariants.push(phone.slice(2));
-        phoneVariants.push('+' + phone);
-      }
-      if (phone.startsWith('0')) {
-        phoneVariants.push('92' + phone.slice(1));
-        phoneVariants.push(phone.slice(1));
-      }
-    }
+    const variants = phoneVariants(phone, cc);
     const deleted = {};
     if (phone) {
-      const { data: u } = await supabase.from('users').delete().eq('phone', phone).select();
-      deleted.users = u ? u.length : 0;
-      const { data: p } = await supabase.from('products').delete().in('phone', phoneVariants).select();
+      const user = await getUserByPhone(phone, cc);
+      if (user) {
+        const { data: u } = await supabase.from('users').delete().eq('phone', user.phone).select();
+        deleted.users = u ? u.length : 0;
+      } else deleted.users = 0;
+      const { data: p } = await supabase.from('products').delete().in('phone', variants).select();
       deleted.products = p ? p.length : 0;
-      const { data: c1 } = await supabase.from('worker_cards').delete().in('phone', phoneVariants).select();
-      const { data: c2 } = await supabase.from('worker_cards').delete().in('owner_phone', phoneVariants).select();
+      const { data: c1 } = await supabase.from('worker_cards').delete().in('phone', variants).select();
+      const { data: c2 } = await supabase.from('worker_cards').delete().in('owner_phone', variants).select();
       deleted.cards = (c1 ? c1.length : 0) + (c2 ? c2.length : 0);
     } else {
       const { data: u } = await supabase.from('users').delete().eq('email', email).select();
@@ -343,12 +434,13 @@ exports.deleteAccount = async (req, res) => {
 
 exports.startSubscription = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
-    const user = await getUserByPhone(phone);
+    const user = await getUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ success: false, message: 'User nahi mila' });
     if (!user.shop_sub_start) {
-      const { data, error } = await supabase.from('users').update({ shop_sub_start: new Date().toISOString(), shop_force_lock: false, shop_lock_approved: false }).eq('phone', phone).select().single();
+      const { data, error } = await supabase.from('users').update({ shop_sub_start: new Date().toISOString(), shop_force_lock: false, shop_lock_approved: false }).eq('phone', user.phone).select().single();
       if (error) throw new Error(error.message);
       return res.json({ success: true, message: '31 Din Shuru Ho Gaye', shopSubStart: data.shop_sub_start });
     }
@@ -360,9 +452,10 @@ exports.startSubscription = async (req, res) => {
 
 exports.getLockStatus = async (req, res) => {
   try {
-    const phone = normalizePhone(req.params.phone);
+    const cc = req.query?.countryCode || req.query?.dialCode || '';
+    const phone = normalizePhone(req.params.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
-    const user = await getUserByPhone(phone);
+    const user = await getUserByPhone(phone, cc);
     if (!user || !user.shop_sub_start) {
       return res.json({ success: true, isLocked: false, daysLeft: TOTAL_DAYS, daysUsed: 0, shopForceLock: false });
     }
@@ -377,8 +470,8 @@ exports.getLockStatus = async (req, res) => {
   }
 };
 
-const unlockShopByPhone = async (phone, source = 'admin') => {
-  const user = await getUserByPhone(phone);
+const unlockShopByPhone = async (phone, source = 'admin', cc = '') => {
+  const user = await getUserByPhone(phone, cc);
   if (!user) return null;
   const { data, error } = await supabase.from('users').update({
     shop_sub_start: new Date().toISOString(),
@@ -386,16 +479,17 @@ const unlockShopByPhone = async (phone, source = 'admin') => {
     shop_force_lock: false,
     shop_lock_approved: true,
     last_payment_source: source,
-  }).eq('phone', phone).select().single();
+  }).eq('phone', user.phone).select().single();
   if (error) return null;
   return data;
 };
 
 exports.unlockShop = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
-    const user = await unlockShopByPhone(phone, 'admin');
+    const user = await unlockShopByPhone(phone, 'admin', cc);
     if (!user) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
     res.json({ success: true, message: 'Admin ne Approve kar diya, Shop Unlock Ho Gayi, Naye 31 Din Shuru' });
   } catch (e) {
@@ -405,11 +499,12 @@ exports.unlockShop = async (req, res) => {
 
 exports.lockShop = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
-    const user = await getUserByPhone(phone);
+    const user = await getUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
-    await supabase.from('users').update({ shop_force_lock: true, shop_lock_approved: false }).eq('phone', phone);
+    await supabase.from('users').update({ shop_force_lock: true, shop_lock_approved: false }).eq('phone', user.phone);
     res.json({ success: true, message: 'Shop Lock Kar Di Gayi' });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
@@ -418,7 +513,8 @@ exports.lockShop = async (req, res) => {
 
 exports.reportShopLock = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
     const isLocked = req.body.isLocked;
     const daysUsed = req.body.daysUsed;
     if (phone) {
@@ -430,7 +526,6 @@ exports.reportShopLock = async (req, res) => {
   }
 };
 
-// Payment Settings - Ab File me nahi, Supabase me + QR Pic Supabase Storage par
 exports.getPaymentSettings = async (req, res) => {
   const d = await getPaymentFromDB();
   console.log('QR MANGI GAYI - Length:', d.qr ? d.qr.length : 0, 'Last:', d.qr ? d.qr.slice(-20) : 'KHALLI');
@@ -442,7 +537,7 @@ exports.savePaymentSettings = async (req, res) => {
   const wa = req.body.whatsappNumber || req.body.whatsapp || req.body.paymentWhatsapp || '';
   console.log('SAVE PAYMENT AAYA - QR Length:', qr ? qr.length : 0, 'WhatsApp:', wa, 'Body Keys:', Object.keys(req.body || {}));
   if (qr && qr.startsWith('data:image')) {
-    qr = await uploadBase64ToSupabase(qr, 'payment'); // Supabase Storage
+    qr = await uploadBase64ToSupabase(qr, 'payment');
   }
   if (qr) {
     await savePaymentToDB(qr, wa);
@@ -460,7 +555,7 @@ exports.uploadPaymentQr = async (req, res) => {
   console.log('UPLOAD QR AAYA - Length:', qr ? qr.length : 0, 'WhatsApp:', wa);
   if (!qr || qr.length < 100) return res.json({ success: false, message: 'Pehle QR Pic select karo!' });
   if (qr.startsWith('data:image')) {
-    qr = await uploadBase64ToSupabase(qr, 'payment'); // Supabase Storage
+    qr = await uploadBase64ToSupabase(qr, 'payment');
   }
   await savePaymentToDB(qr, wa);
   const d = await getPaymentFromDB();
@@ -557,46 +652,33 @@ exports.getAllShopsForAdmin = async (req, res) => {
   }
 };
 
-// ===== ADMIN DELETE SHOP - Admin Panel ke Delete Button se chalega =====
-// Sirf usi Shop ka Name, Number, PIN, Gmail, Pic, Product, Card delete hoga
-// Dusri Shop ka kuch nahi hoga - Jaise wo Shop kabhi thi hi nahi
 exports.deleteShopForAdmin = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone || req.body.fullPhone || req.query.phone);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone || req.body.fullPhone || req.query.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Shop ka Phone nahi mila' });
 
-    const phoneVariants = [phone];
-    if (phone.startsWith('92')) {
-      phoneVariants.push('0' + phone.slice(2));
-      phoneVariants.push(phone.slice(2));
-      phoneVariants.push('+' + phone);
-    }
-    if (phone.startsWith('0')) {
-      phoneVariants.push('92' + phone.slice(1));
-      phoneVariants.push(phone.slice(1));
-      phoneVariants.push('+92' + phone.slice(1));
-    }
-
+    const variants = phoneVariants(phone, cc);
     const deleted = {};
 
-    // 1. Products - Is Shop ke sare Products
     try {
-      const { data: p } = await supabase.from('products').delete().in('phone', phoneVariants).select();
+      const { data: p } = await supabase.from('products').delete().in('phone', variants).select();
       deleted.products = p ? p.length : 0;
     } catch (e) { deleted.products = 0; }
-    try { await supabase.from('products').delete().in('owner_phone', phoneVariants); } catch (e) {}
-    try { await supabase.from('products').delete().in('shop_phone', phoneVariants); } catch (e) {}
+    try { await supabase.from('products').delete().in('owner_phone', variants); } catch (e) {}
+    try { await supabase.from('products').delete().in('shop_phone', variants); } catch (e) {}
 
-    // 2. Worker Cards - Is Shop ke sare Cards
     try {
-      const { data: c1 } = await supabase.from('worker_cards').delete().in('phone', phoneVariants).select();
-      const { data: c2 } = await supabase.from('worker_cards').delete().in('owner_phone', phoneVariants).select();
+      const { data: c1 } = await supabase.from('worker_cards').delete().in('phone', variants).select();
+      const { data: c2 } = await supabase.from('worker_cards').delete().in('owner_phone', variants).select();
       deleted.cards = (c1 ? c1.length : 0) + (c2 ? c2.length : 0);
     } catch (e) { deleted.cards = 0; }
 
-    // 3. User - Name, Number, PIN, Gmail, Pic sab isi me hai - Sab se aakhir me delete
-    const { data: u } = await supabase.from('users').delete().eq('phone', phone).select();
-    deleted.users = u ? u.length : 0;
+    const user = await getUserByPhone(phone, cc);
+    if (user) {
+      const { data: u } = await supabase.from('users').delete().eq('phone', user.phone).select();
+      deleted.users = u ? u.length : 0;
+    } else deleted.users = 0;
 
     console.log('🗑️ Admin ne Shop Delete ki:', phone, deleted, '- Jaise kabhi thi hi nahi');
     return res.json({ success: true, message: 'Shop ka Sara Data Delete ho gaya - Jaise kabhi thi hi nahi', deleted });
