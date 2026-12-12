@@ -6,44 +6,50 @@ const TEST_MODE = false;
 const TOTAL_DAYS = 31;
 const TOTAL_MS = 31 * 24 * 60 * 60 * 1000;
 
-// ===== PURE WORLD - Kisi bhi mulk ka number =====
-// Canonical format: CountryCode + LocalNumber, baghair + aur 0 ke
-// Misal: Pakistan 923001234567, India 916888988655, USA 12125551234, UK 447911123456
+// ===== PURE WORLD - Sirf Admin Panel wala Logic =====
+// Admin me jo Code / First Digit / Length likhoge, sirf wahi chalega
+// Koi hard-coded 92 / 91 / India / Pakistan nahi hai
 const normalizeCountryCode = (code) => {
   if (!code) return '';
   let s = String(code).replace(/\D/g, '');
   if (s.startsWith('00')) s = s.slice(2);
-  return s; // "92", "91", "1", "44", "971" - jo bhi ho, waisa hi
+  return s;
+};
+
+// ✅ Admin ke kisi bhi naam wale field ko pakro - code, dialCode, callingCode, countryCode
+const getCountryField = (c, ...keys) => {
+  if (!c) return '';
+  for (let k of keys) {
+    let v = c[k];
+    if (v !== undefined && v !== null && String(v).trim() !== '') return v;
+  }
+  return '';
 };
 
 const normalizePhone = (phone, countryCode) => {
   if (!phone || typeof phone !== 'string') return '';
   let s = phone.replace(/\D/g, '');
   if (!s) return '';
-  // 0092... / 0091... -> 92... / 91...
   if (s.startsWith('00')) s = s.slice(2);
 
   const cc = normalizeCountryCode(countryCode);
 
-  // 1. Phone me pehle se hi CountryCode hai - Misal: 916888988655, 923001234567
-  // To waisa hi rakho, kuch mat badlo
+  // 1. Phone me pehle se hi Admin wala Code hai - waisa hi rakho
   if (cc && s.startsWith(cc) && s.length > 10) return s;
 
-  // 2. Phone 0 se shuru hai - Misal: 03001234567 (Pakistan purana format)
-  // 0 hata kar CountryCode lagao, agar CountryCode pata hai to, warna 92 maan lo (purana data)
+  // 2. Phone 0 se shuru hai - 0 hata kar Admin wala Code lagao
+  // Agar Admin ne Code nahi bheja to phone ko waisa hi rakho, koi default Code nahi
   if (s.startsWith('0')) {
     if (cc) return cc + s.slice(1);
-    return '92' + s.slice(1); // Purana Pakistan data bachane ke liye
+    return s;
   }
 
-  // 3. Phone sirf Local hai - Misal: 6888988655 (10 digit)
-  // CountryCode pata hai to usko aage lagao, nahi to waisa hi rakho
+  // 3. Phone sirf Local hai - Admin wala Code lagao
   if (cc) return cc + s;
-
   return s;
 };
 
-// Phone ke sare possible roop - Purana 0 wala bhi mil jaye, naya wala bhi
+// Phone ke sare possible roop - Admin wale Code se banao, koi hard-coded Code nahi
 const phoneVariants = (phone, countryCode) => {
   if (!phone) return [];
   const list = new Set();
@@ -56,14 +62,6 @@ const phoneVariants = (phone, countryCode) => {
     list.add(local);
     list.add('0' + local);
     list.add('00' + norm);
-  }
-  if (norm.startsWith('92') && norm.length === 12) {
-    list.add('0' + norm.slice(2));
-    list.add(norm.slice(2));
-  }
-  if (norm.startsWith('0')) {
-    list.add(norm.slice(1));
-    list.add('92' + norm.slice(1));
   }
   return [...list].filter(Boolean);
 };
@@ -90,8 +88,8 @@ const savePaymentToDB = async (qr, wa) => {
   await supabase.from('payment_settings').upsert(update, { onConflict: 'id' });
 };
 
-// ===== PURE WORLD VALIDATION =====
-// Admin Panel me jo Country hai, usi ka Code + Length + First Digit check hoga
+// ===== SIRF ADMIN PANEL WALA VALIDATION =====
+// Admin me jo Country hai, usi ka Code + Length + First Digit check hoga
 const validatePhoneFirstDigit = async (phone, reqCountryCode) => {
   const { data: countries } = await supabase.from('countries').select('*').eq('is_active', true);
   if (!countries || countries.length === 0) return null;
@@ -99,49 +97,60 @@ const validatePhoneFirstDigit = async (phone, reqCountryCode) => {
   let matched = null;
   const wanted = normalizeCountryCode(reqCountryCode);
 
-  // 1. Agar Frontend ne CountryCode bheja hai to usi se match karo - sabse pakka
+  // 1. Agar Frontend ne CountryCode bheja hai to usi se match karo - Admin wala Code
   if (wanted) {
-    matched = countries.find(c => normalizeCountryCode(c.code) === wanted);
+    matched = countries.find(c => normalizeCountryCode(getCountryField(c, 'code', 'dialCode', 'callingCode', 'countryCode')) === wanted);
+  }
+
+  // 1b. Agar Frontend ne Country ka Naam bheja hai (India) to naam se match karo
+  if (!matched && reqCountryCode && !wanted) {
+    matched = countries.find(c => String(getCountryField(c, 'name', 'countryName', 'country') || '').toLowerCase() === String(reqCountryCode).toLowerCase());
   }
 
   // 2. Nahi bheja to phone ke shuru se match karo - sabse lambi code pehle (971, 92, 91, 1)
   if (!matched) {
-    const sorted = [...countries].sort((a, b) => normalizeCountryCode(b.code).length - normalizeCountryCode(a.code).length);
+    const sorted = [...countries].sort((a, b) => normalizeCountryCode(getCountryField(b, 'code', 'dialCode', 'callingCode', 'countryCode')).length - normalizeCountryCode(getCountryField(a, 'code', 'dialCode', 'callingCode', 'countryCode')).length);
     matched = sorted.find(c => {
-      const code = normalizeCountryCode(c.code);
+      const code = normalizeCountryCode(getCountryField(c, 'code', 'dialCode', 'callingCode', 'countryCode'));
       if (!code) return false;
       if (phone.startsWith(code)) return true;
-      if (code === '92' && phone.startsWith('0')) return true; // Purana Pakistan
       return false;
     });
   }
 
   if (!matched) return 'Phone number ka country code active Country record se match nahi hua';
 
-  const allowed = String(matched.first_digit ?? matched.first_digits ?? '').replace(/[^0-9]/g, '');
-  if (!allowed) return `${matched.name} ka First Digit rule AdminPanel me set nahi hai`;
+  // ✅ Sirf Admin wala Naam - koi hard-coded India / Pakistan nahi
+  let countryName = String(getCountryField(matched, 'name', 'countryName', 'country') || '').trim();
+  // Agar naam ID jaisa hai to usko naam mat maano
+  let isIdLike = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(countryName);
+  if (!countryName || isIdLike) countryName = 'Country';
+
+  // ✅ Sirf Admin wala First Digit - firstDigit / first_digit / firstDigits sab pakro, koi default nahi
+  const allowed = String(getCountryField(matched, 'first_digit', 'first_digits', 'firstDigit', 'firstDigits') || '').replace(/[^0-9]/g, '');
+  if (!allowed) return `${countryName} ka First Digit rule AdminPanel me set nahi hai`;
 
   // Local number nikalo
   let localNumber = phone;
-  const matchedCode = normalizeCountryCode(matched.code);
-  if (localNumber.startsWith(matchedCode)) localNumber = localNumber.slice(matchedCode.length);
+  const matchedCode = normalizeCountryCode(getCountryField(matched, 'code', 'dialCode', 'callingCode', 'countryCode'));
+  if (matchedCode && localNumber.startsWith(matchedCode)) localNumber = localNumber.slice(matchedCode.length);
   else if (localNumber.startsWith('0')) localNumber = localNumber.slice(1);
 
-  // Length check - Admin Panel me jo phone_length hai wahi chalega
-  const expectedLen = matched.phone_length ? parseInt(matched.phone_length) : null;
+  // ✅ Sirf Admin wali Length - phoneLength / phone_length / numberLength sab pakro, koi default 10 nahi
+  const expectedLenRaw = getCountryField(matched, 'phone_length', 'phoneLength', 'numberLength', 'phoneNumberLength');
+  const expectedLen = expectedLenRaw ? parseInt(expectedLenRaw) : null;
   if (expectedLen && localNumber.length !== expectedLen) {
-    return `${matched.name} ka Number ${expectedLen} digit ka hona chahiye`;
+    return `${countryName} ka Number ${expectedLen} digit ka hona chahiye`;
   }
 
   if (!localNumber || !allowed.includes(localNumber.charAt(0))) {
-    return `${matched.name} ka Number ${allowed.length > 1 ? allowed.split('').join(', ') + ' me se kisi ek' : allowed} se shuru hona chahiye`;
+    return `${countryName} ka Number ${allowed.length > 1 ? allowed.split('').join(', ') + ' me se kisi ek' : allowed} se shuru hona chahiye`;
   }
   return null;
 };
 
 const getUserByPhone = async (phone, countryCode) => {
   const variants = phoneVariants(phone, countryCode);
-  // Pehle exact, phir sare variants
   for (const v of variants) {
     const { data } = await supabase.from('users').select('*').eq('phone', v).maybeSingle();
     if (data) return data;
@@ -149,7 +158,16 @@ const getUserByPhone = async (phone, countryCode) => {
   return null;
 };
 
-const getCountryCodeFromReq = (req) => req.body?.countryCode || req.body?.dialCode || req.body?.code || req.body?.callingCode || req.body?.country_code || '';
+// ✅ Sirf asli CountryCode wali field pakro - req.body.code ko CountryCode mat samjho
+const getCountryCodeFromReq = (req) => {
+  let b = req.body || {};
+  let v = b.countryCode || b.dialCode || b.callingCode || b.country_code || b.countryCodeValue || '';
+  if (v && /^[0-9+]+$/.test(String(v).trim())) return v;
+  if (v && typeof v === 'string') return v;
+  if (b.country && typeof b.country === 'string' && b.country.length < 30) return b.country;
+  if (b.countryName && typeof b.countryName === 'string') return b.countryName;
+  return '';
+};
 
 exports.checkPhone = async (req, res) => {
   try {
