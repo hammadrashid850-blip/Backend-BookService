@@ -3,36 +3,104 @@ const { uploadBase64ToSupabase } = require('../config/supabaseStorage');
 
 const MAX_PRODUCTS_PER_SHOP = parseInt(process.env.MAX_PRODUCTS_PER_SHOP) || 50;
 
-const normalizePhone = (phone) => (typeof phone === 'string' ? phone.replace(/\D/g, '') : '');
-
-const phoneVariants = (phone) => {
-  const p = normalizePhone(phone);
-  if (!p) return [];
-  const list = new Set([p]);
-  if (p.startsWith('92')) {
-    const local = p.slice(2);
-    list.add('0' + local);
-    list.add(local);
-    list.add('+' + p);
-  } else if (p.startsWith('0')) {
-    const local = p.slice(1);
-    const international = '92' + local;
-    list.add(local);
-    list.add(international);
-    list.add('+' + international);
-  } else if (/^3\d{9}$/.test(p)) {
-    list.add('0' + p);
-    list.add('92' + p);
-    list.add('+92' + p);
-  }
-  return [...list];
+// ===== PURE WORLD - Koi hard-coded 92 / 91 / Country nahi hai =====
+// Users controller wali logic - Code Admin se aayega, yahan fix nahi hoga
+const normalizeCountryCode = (code) => {
+  if (!code) return '';
+  let s = String(code).replace(/\D/g, '');
+  if (s.startsWith('00')) s = s.slice(2);
+  return s;
 };
 
-const findUserByPhone = async (phone) => {
-  const variants = phoneVariants(phone);
+// Phone ko saaf karo - Sirf digit rakho, + / Space / - hata do
+const normalizePhone = (phone, countryCode) => {
+  if (!phone || typeof phone !== 'string') return '';
+  let s = phone.replace(/\D/g, '');
+  if (!s) return '';
+  if (s.startsWith('00')) s = s.slice(2);
+  const cc = normalizeCountryCode(countryCode);
+  // 1. Phone me pehle se hi Admin wala Code hai - waisa hi rakho
+  if (cc && s.startsWith(cc) && s.length > 10) return s;
+  // 2. Phone 0 se shuru hai - 0 hata kar Admin wala Code lagao
+  if (s.startsWith('0')) {
+    if (cc) return cc + s.slice(1);
+    return s;
+  }
+  // 3. Sirf Local hai - Admin wala Code lagao
+  if (cc) return cc + s;
+  return s;
+};
+
+// ===== PURE WORLD - Phone ke sare roop - Aakhri 10 digit se pehchano =====
+// Chahe 0300... ho, 92300... ho, +92300... ho, ya kisi aur Country ka ho
+// Sab ka aakhri 10 digit ek hi hoga, usi se match karenge
+const getLast10 = (p) => {
+  const s = String(p || '').replace(/\D/g, '');
+  if (!s) return '';
+  return s.slice(-10);
+};
+
+const isSamePhone = (a, b) => {
+  if (!a || !b) return false;
+  const la = getLast10(a);
+  const lb = getLast10(b);
+  if (!la || !lb) return false;
+  // Agar dono ke aakhri 10 digit same hain to ek hi Number hai - Country koi bhi ho
+  if (la === lb) return true;
+  // Agar pura Number hi same hai to bhi same hai
+  const na = String(a).replace(/\D/g, '');
+  const nb = String(b).replace(/\D/g, '');
+  return na === nb;
+};
+
+const phoneVariants = (phone, countryCode) => {
+  const p = normalizePhone(phone, countryCode);
+  if (!p) return [];
+  const list = new Set();
+  list.add(p);
+  list.add('+' + p);
+  const last10 = getLast10(p);
+  if (last10) {
+    list.add(last10);
+    list.add('0' + last10);
+    list.add('00' + p);
+  }
+  // Agar CountryCode mila hai to us wale roop bhi add karo
+  const cc = normalizeCountryCode(countryCode);
+  if (cc && p.startsWith(cc)) {
+    const local = p.slice(cc.length);
+    list.add(local);
+    list.add('0' + local);
+  }
+  return [...list].filter(Boolean);
+};
+
+const getCountryCodeFromReq = (req) => {
+  let b = req.body || {};
+  let q = req.query || {};
+  let v = b.countryCode || b.dialCode || b.callingCode || b.country_code || q.countryCode || q.dialCode || '';
+  if (v && /^[0-9+]+$/.test(String(v).trim())) return v;
+  if (v && typeof v === 'string') return v;
+  if (b.country && typeof b.country === 'string' && b.country.length < 30) return b.country;
+  if (b.countryName && typeof b.countryName === 'string') return b.countryName;
+  if (b.selectedCountry && typeof b.selectedCountry === 'object') {
+    const sc = b.selectedCountry;
+    const scCode = sc.code || sc.dialCode || sc.callingCode || sc.countryCode || '';
+    if (scCode) return scCode;
+    if (sc.name) return sc.name;
+  }
+  return '';
+};
+
+const findUserByPhone = async (phone, countryCode) => {
+  const variants = phoneVariants(phone, countryCode);
   if (!variants.length) return null;
   const { data } = await supabase.from('users').select('*').in('phone', variants).maybeSingle();
-  return data;
+  if (data) return data;
+  // ===== FIX - Agar Variant se na mile to Aakhri 10 digit se dhoondo - Pure World =====
+  const { data: all } = await supabase.from('users').select('*').limit(500);
+  const found = (all || []).find(u => isSamePhone(u.phone, phone));
+  return found || null;
 };
 
 const findProductForRating = async (productId, contactPhone) => {
@@ -40,10 +108,10 @@ const findProductForRating = async (productId, contactPhone) => {
     const { data } = await supabase.from('products').select('*').eq('id', productId).maybeSingle();
     if (data) return data;
   }
-  const variants = phoneVariants(contactPhone);
-  if (!variants.length) return null;
-  const { data } = await supabase.from('products').select('*').in('phone', variants).order('created_at', { ascending: false }).limit(1).maybeSingle();
-  return data;
+  if (!contactPhone) return null;
+  const { data } = await supabase.from('products').select('*').order('created_at', { ascending: false }).limit(200);
+  const found = (data || []).find(p => isSamePhone(p.phone, contactPhone) || isSamePhone(p.owner_phone, contactPhone) || isSamePhone(p.contact_number, contactPhone) || isSamePhone(p.contact_phone, contactPhone));
+  return found || null;
 };
 
 const resolveShopOwner = async ({ ownerPhone, productId, contactPhone }) => {
@@ -111,8 +179,9 @@ const deletePicFromStorage = async (url) => {
 
 exports.getCurrentUser = async (req, res) => {
   try {
+    const cc = getCountryCodeFromReq(req);
     const { phone } = req.query;
-    const user = await findUserByPhone(phone);
+    const user = await findUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ message: "User nahi mila" });
     res.json({ user });
   } catch (e) {
@@ -123,19 +192,23 @@ exports.getCurrentUser = async (req, res) => {
 exports.addProduct = async (req, res) => {
   try {
     const { name, price, stock, category, image, images, phone, ownerPhone, contactNumber, contactPhone, city, cityName, shopCity, productNumber, productNo, number, description, desc } = req.body;
-    const loggedInPhone = normalizePhone(ownerPhone || phone);
+    const cc = getCountryCodeFromReq(req);
+    // ===== FIX - Login wala Phone hi Owner hai, Contact wala nahi =====
+    // Pehle contactNumber ko bhi Owner samajh lete the, is liye Product ghalat ID me chala jata tha
+    const loggedInPhone = normalizePhone(ownerPhone || phone, cc);
     if (!name || !price || !loggedInPhone) return res.status(400).json({ message: "Name, Price aur Login phone zaroori hai" });
     const finalCity = cleanCity(city || cityName || shopCity || "");
     console.log('📍 Product Add - City:', finalCity);
-    const variants = phoneVariants(loggedInPhone);
-    const { count } = await supabase.from('products').select('*', { count: 'exact', head: true }).in('phone', variants);
+    // ===== FIX - Count Aakhri 10 digit se gino, sirf phone Field se nahi =====
+    const { data: existingProducts } = await supabase.from('products').select('phone,owner_phone,product_number').limit(500);
+    const myProducts = (existingProducts || []).filter(p => isSamePhone(p.phone, loggedInPhone) || isSamePhone(p.owner_phone, loggedInPhone));
+    const count = myProducts.length;
     if (count >= MAX_PRODUCTS_PER_SHOP) {
       return res.status(400).json({ message: `Limit Khatam! Ek Shop par sirf ${MAX_PRODUCTS_PER_SHOP} Product add kar sakte ho` });
     }
     let finalNumber = Number(productNumber || productNo || number) || 0;
     if (!finalNumber) {
-      const { data: allProducts } = await supabase.from('products').select('product_number').in('phone', variants).order('product_number', { ascending: false }).limit(1);
-      const lastNum = Number(allProducts?.[0]?.product_number) || 0;
+      const lastNum = Math.max(0, ...myProducts.map(p => Number(p.product_number) || 0));
       finalNumber = Math.max(lastNum, count) + 1;
       console.log('🔢 Auto Product Number banaya:', finalNumber);
     } else {
@@ -157,13 +230,14 @@ exports.addProduct = async (req, res) => {
       }
     }
     let finalPicUrl = finalImages[0] || "";
+    const normContact = contactNumber || contactPhone ? normalizePhone(contactNumber || contactPhone, cc) : "";
     const { data: product, error } = await supabase.from('products').insert([{
       name, price, stock: stock || 0, category: category || '',
       pic_url: finalPicUrl,
       phone: loggedInPhone,
       owner_phone: loggedInPhone,
-      contact_number: contactNumber || contactPhone || "",
-      contact_phone: contactNumber || contactPhone || "",
+      contact_number: normContact,
+      contact_phone: normContact,
       city: finalCity,
       city_name: finalCity,
       product_number: finalNumber,
@@ -171,6 +245,7 @@ exports.addProduct = async (req, res) => {
     }]).select().single();
     if (error) throw new Error(error.message);
     try {
+      const variants = phoneVariants(loggedInPhone, cc);
       await supabase.from('users').update({ last_seen: new Date().toISOString() }).in('phone', variants);
     } catch (e) {}
     res.json({ message: "Product add ho gaya", product: fixProductForShow(product) });
@@ -179,7 +254,6 @@ exports.addProduct = async (req, res) => {
   }
 };
 
-// ===== FIX 1 - Customer wala - City DB me filter, JS me nahi =====
 exports.getAllProducts = async (req, res) => {
   try {
     const city = cleanCity(req.query.city || "");
@@ -201,33 +275,39 @@ exports.getAllProducts = async (req, res) => {
   }
 };
 
-// ===== FIX 2 - Shop wala - ASLI FIX =====
-// Pehle {products: [...]} bhejta tha, App ko lagta tha khaali hai, phir dobara getAllProducts chalata tha
-// Ab seedha list bhejega, phone + owner_phone dono me dhoondega, sirf zaroori columns lega
+// ===== FINAL FIX - Shop wala - Pure World + phone + owner_phone dono =====
 exports.getShopProducts = async (req, res) => {
   try {
+    const cc = getCountryCodeFromReq(req);
     const { phone } = req.query;
     if (!phone) return res.json([]);
-    const variants = phoneVariants(phone);
+    const normPhone = normalizePhone(phone, cc);
+    // ===== FIX - Pehle .or() me + wala Variant bhejta tha, Supabase fail ho jata tha =====
+    // Ab saare Product utha kar JS me Aakhri 10 digit se match karenge - Koi bhi Country ho
     const { data, error } = await supabase
       .from('products')
       .select('id,name,price,stock,category,pic_url,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status')
-      .or(`phone.in.(${variants.join(',')}),owner_phone.in.(${variants.join(',')})`)
       .order('created_at', { ascending: false })
-      .limit(100);
+      .limit(500);
     if (error) throw new Error(error.message);
-    res.json((data || []).map(fixProductForShow));
+    const mine = (data || []).filter(p => isSamePhone(p.phone, normPhone) || isSamePhone(p.owner_phone, normPhone));
+    res.json(mine.map(fixProductForShow));
   } catch (e) {
     res.status(500).json({ message: e.message });
   }
 };
 
+// ===== FINAL FIX - Dashboard - Ab sirf phone nahi, owner_phone bhi dekhe ga =====
 exports.getShopDashboard = async (req, res) => {
   try {
+    const cc = getCountryCodeFromReq(req);
     const { phone } = req.query;
-    const variants = phoneVariants(phone);
-    const { count: totalProducts } = await supabase.from('products').select('*', { count: 'exact', head: true }).in('phone', variants);
-    const { count: active } = await supabase.from('products').select('*', { count: 'exact', head: true }).in('phone', variants).eq('status', 'active');
+    const normPhone = normalizePhone(phone, cc);
+    const { data, error } = await supabase.from('products').select('phone,owner_phone,status').limit(500);
+    if (error) throw new Error(error.message);
+    const mine = (data || []).filter(p => isSamePhone(p.phone, normPhone) || isSamePhone(p.owner_phone, normPhone));
+    const totalProducts = mine.length;
+    const active = mine.filter(p => p.status === 'active' || !p.status).length;
     res.json({ totalProducts: totalProducts || 0, active: active || totalProducts || 0, orders: 0, pending: 0 });
   } catch (e) {
     res.status(500).json({ message: e.message });
@@ -247,11 +327,12 @@ exports.getProductById = async (req, res) => {
 
 exports.updateProduct = async (req, res) => {
   try {
+    const cc = getCountryCodeFromReq(req);
     const body = { ...req.body };
-    if (body.phone) body.phone = normalizePhone(body.phone);
-    if (body.ownerPhone) body.owner_phone = normalizePhone(body.ownerPhone);
-    if (body.contactNumber) body.contact_phone = body.contactNumber;
-    if (body.contactPhone && !body.contactNumber) body.contact_number = body.contactPhone;
+    if (body.phone) body.phone = normalizePhone(body.phone, cc);
+    if (body.ownerPhone) body.owner_phone = normalizePhone(body.ownerPhone, cc);
+    if (body.contactNumber) body.contact_phone = normalizePhone(body.contactNumber, cc);
+    if (body.contactPhone && !body.contactNumber) body.contact_number = normalizePhone(body.contactPhone, cc);
     const newCity = cleanCity(body.city || body.cityName || body.shopCity || "");
     if (newCity) {
       body.city = newCity;
@@ -428,12 +509,13 @@ exports.getTopRatedShops = async (req, res) => {
 
 exports.giveAdminStar = async (req, res) => {
   try {
-    const phone = normalizePhone(req.body.phone || req.body.shopPhone || req.body.ownerPhone || '');
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone || req.body.shopPhone || req.body.ownerPhone || '', cc);
     let stars = Number(req.body.stars);
     if (!phone) return res.status(400).json({ success: false, message: 'Shop ka Phone nahi mila' });
     if (!stars || stars < 1) stars = 1;
     if (stars > 3) stars = 3;
-    const user = await findUserByPhone(phone);
+    const user = await findUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
     const { data, error } = await supabase.from('users').update({ admin_stars: stars }).eq('phone', user.phone).select().single();
     if (error) throw new Error(error.message);
@@ -447,9 +529,10 @@ exports.giveAdminStar = async (req, res) => {
 
 exports.getAdminStars = async (req, res) => {
   try {
-    const phone = normalizePhone(req.params.phone || req.query.phone || '');
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.params.phone || req.query.phone || '', cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
-    const user = await findUserByPhone(phone);
+    const user = await findUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
     return res.json({ success: true, stars: user.admin_stars || 0, adminStars: user.admin_stars || 0, phone: user.phone });
   } catch (e) {

@@ -7,8 +7,6 @@ const TOTAL_DAYS = 31;
 const TOTAL_MS = 31 * 24 * 60 * 60 * 1000;
 
 // ===== PURE WORLD - Sirf Admin Panel wala Logic =====
-// Admin me jo Code / First Digit / Length likhoge, sirf wahi chalega
-// Koi hard-coded 92 / 91 / India / Pakistan nahi hai
 const normalizeCountryCode = (code) => {
   if (!code) return '';
   let s = String(code).replace(/\D/g, '');
@@ -16,7 +14,6 @@ const normalizeCountryCode = (code) => {
   return s;
 };
 
-// ✅ Admin ke kisi bhi naam wale field ko pakro - code, dialCode, callingCode, countryCode
 const getCountryField = (c, ...keys) => {
   if (!c) return '';
   for (let k of keys) {
@@ -31,25 +28,16 @@ const normalizePhone = (phone, countryCode) => {
   let s = phone.replace(/\D/g, '');
   if (!s) return '';
   if (s.startsWith('00')) s = s.slice(2);
-
   const cc = normalizeCountryCode(countryCode);
-
-  // 1. Phone me pehle se hi Admin wala Code hai - waisa hi rakho
   if (cc && s.startsWith(cc) && s.length > 10) return s;
-
-  // 2. Phone 0 se shuru hai - 0 hata kar Admin wala Code lagao
-  // Agar Admin ne Code nahi bheja to phone ko waisa hi rakho, koi default Code nahi
   if (s.startsWith('0')) {
     if (cc) return cc + s.slice(1);
     return s;
   }
-
-  // 3. Phone sirf Local hai - Admin wala Code lagao
   if (cc) return cc + s;
   return s;
 };
 
-// Phone ke sare possible roop - Admin wale Code se banao, koi hard-coded Code nahi
 const phoneVariants = (phone, countryCode) => {
   if (!phone) return [];
   const list = new Set();
@@ -62,6 +50,15 @@ const phoneVariants = (phone, countryCode) => {
     list.add(local);
     list.add('0' + local);
     list.add('00' + norm);
+  }
+  // ===== FIX - Agar CountryCode nahi mila to 0 wale roop bhi add karo =====
+  // Pehle sirf 92 wale roop bante the, is liye 0300... wala User nahi milta tha
+  if (!cc && norm.startsWith('0')) {
+    list.add(norm.slice(1));
+  }
+  if (!cc && !norm.startsWith('0') && norm.length === 10) {
+    list.add('0' + norm);
+    list.add('92' + norm);
   }
   return [...list].filter(Boolean);
 };
@@ -88,61 +85,52 @@ const savePaymentToDB = async (qr, wa) => {
   await supabase.from('payment_settings').upsert(update, { onConflict: 'id' });
 };
 
-// ===== SIRF ADMIN PANEL WALA VALIDATION =====
-// Admin me jo Country hai, usi ka Code + Length + First Digit check hoga
+// ===== FINAL FIX - Sirf Admin Panel wala Validation + 0 wala Number bhi pehchano =====
 const validatePhoneFirstDigit = async (phone, reqCountryCode) => {
   const { data: countries } = await supabase.from('countries').select('*').eq('is_active', true);
   if (!countries || countries.length === 0) return null;
-
   let matched = null;
   const wanted = normalizeCountryCode(reqCountryCode);
-
-  // 1. Agar Frontend ne CountryCode bheja hai to usi se match karo - Admin wala Code
   if (wanted) {
     matched = countries.find(c => normalizeCountryCode(getCountryField(c, 'code', 'dialCode', 'callingCode', 'countryCode')) === wanted);
   }
-
-  // 1b. Agar Frontend ne Country ka Naam bheja hai (India) to naam se match karo
   if (!matched && reqCountryCode && !wanted) {
     matched = countries.find(c => String(getCountryField(c, 'name', 'countryName', 'country') || '').toLowerCase() === String(reqCountryCode).toLowerCase());
   }
-
-  // 2. Nahi bheja to phone ke shuru se match karo - sabse lambi code pehle (971, 92, 91, 1)
+  // ===== FIX - Agar Frontend ne CountryCode nahi bheja to 0 wale Number se khud dhoondo =====
+  // Pehle: 0300... kabhi 92 se shuru nahi hota tha, is liye matched = null ho jata tha aur error aa jata tha
+  // Ab: 0300... ko 300... karke First Digit + Length se match karenge
   if (!matched) {
     const sorted = [...countries].sort((a, b) => normalizeCountryCode(getCountryField(b, 'code', 'dialCode', 'callingCode', 'countryCode')).length - normalizeCountryCode(getCountryField(a, 'code', 'dialCode', 'callingCode', 'countryCode')).length);
+    const phoneWithout0 = phone.startsWith('0') ? phone.slice(1) : phone;
     matched = sorted.find(c => {
       const code = normalizeCountryCode(getCountryField(c, 'code', 'dialCode', 'callingCode', 'countryCode'));
       if (!code) return false;
       if (phone.startsWith(code)) return true;
+      const allowed2 = String(getCountryField(c, 'first_digit', 'first_digits', 'firstDigit', 'firstDigits') || '').replace(/[^0-9]/g, '');
+      const len2Raw = getCountryField(c, 'phone_length', 'phoneLength', 'numberLength', 'phoneNumberLength');
+      const len2 = len2Raw ? parseInt(len2Raw) : 0;
+      if (allowed2 && allowed2.includes(phoneWithout0.charAt(0))) {
+        if (!len2 || phoneWithout0.length === len2) return true;
+      }
       return false;
     });
   }
-
   if (!matched) return 'Phone number ka country code active Country record se match nahi hua';
-
-  // ✅ Sirf Admin wala Naam - koi hard-coded India / Pakistan nahi
   let countryName = String(getCountryField(matched, 'name', 'countryName', 'country') || '').trim();
-  // Agar naam ID jaisa hai to usko naam mat maano
   let isIdLike = /^[0-9a-f]{8}-[0-9a-f]{4}-/i.test(countryName);
   if (!countryName || isIdLike) countryName = 'Country';
-
-  // ✅ Sirf Admin wala First Digit - firstDigit / first_digit / firstDigits sab pakro, koi default nahi
   const allowed = String(getCountryField(matched, 'first_digit', 'first_digits', 'firstDigit', 'firstDigits') || '').replace(/[^0-9]/g, '');
   if (!allowed) return `${countryName} ka First Digit rule AdminPanel me set nahi hai`;
-
-  // Local number nikalo
   let localNumber = phone;
   const matchedCode = normalizeCountryCode(getCountryField(matched, 'code', 'dialCode', 'callingCode', 'countryCode'));
   if (matchedCode && localNumber.startsWith(matchedCode)) localNumber = localNumber.slice(matchedCode.length);
   else if (localNumber.startsWith('0')) localNumber = localNumber.slice(1);
-
-  // ✅ Sirf Admin wali Length - phoneLength / phone_length / numberLength sab pakro, koi default 10 nahi
   const expectedLenRaw = getCountryField(matched, 'phone_length', 'phoneLength', 'numberLength', 'phoneNumberLength');
   const expectedLen = expectedLenRaw ? parseInt(expectedLenRaw) : null;
   if (expectedLen && localNumber.length !== expectedLen) {
     return `${countryName} ka Number ${expectedLen} digit ka hona chahiye`;
   }
-
   if (!localNumber || !allowed.includes(localNumber.charAt(0))) {
     return `${countryName} ka Number ${allowed.length > 1 ? allowed.split('').join(', ') + ' me se kisi ek' : allowed} se shuru hona chahiye`;
   }
@@ -158,14 +146,21 @@ const getUserByPhone = async (phone, countryCode) => {
   return null;
 };
 
-// ✅ Sirf asli CountryCode wali field pakro - req.body.code ko CountryCode mat samjho
+// ===== FIX - Query se bhi CountryCode pakro, sirf Body se nahi =====
 const getCountryCodeFromReq = (req) => {
   let b = req.body || {};
-  let v = b.countryCode || b.dialCode || b.callingCode || b.country_code || b.countryCodeValue || '';
+  let q = req.query || {};
+  let v = b.countryCode || b.dialCode || b.callingCode || b.country_code || b.countryCodeValue || q.countryCode || q.dialCode || q.callingCode || '';
   if (v && /^[0-9+]+$/.test(String(v).trim())) return v;
   if (v && typeof v === 'string') return v;
   if (b.country && typeof b.country === 'string' && b.country.length < 30) return b.country;
   if (b.countryName && typeof b.countryName === 'string') return b.countryName;
+  if (b.selectedCountry && typeof b.selectedCountry === 'object') {
+    const sc = b.selectedCountry;
+    const scCode = sc.code || sc.dialCode || sc.callingCode || sc.countryCode || '';
+    if (scCode) return scCode;
+    if (sc.name) return sc.name;
+  }
   return '';
 };
 
@@ -266,6 +261,59 @@ exports.verifyPin = async (req, res) => {
     res.status(500).json({ success: false, message: e.message });
   }
 };
+
+// ===== ✅ NEW - Change PIN / Forgot PIN - Database se PIN change hoga =====
+// 1. Jab purana PIN yaad ho - Purana PIN verify karke Naya PIN save hoga
+exports.changePin = async (req, res) => {
+  try {
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
+    const oldPin = req.body.oldPin || req.body.old_pin || req.body.currentPin || req.body.current_pin || '';
+    const newPin = req.body.newPin || req.body.new_pin || req.body.pin || '';
+    if (!phone) return res.status(400).json({ success: false, message: 'Valid phone chahiye' });
+    if (!oldPin || !newPin) return res.status(400).json({ success: false, message: 'Purana aur Naya PIN dono chahiye' });
+    if (typeof newPin !== 'string' || !/^\d{4}$/.test(newPin)) {
+      return res.status(400).json({ success: false, message: '4 Digit PIN Chahiye' });
+    }
+    if (String(oldPin) === String(newPin)) {
+      return res.status(400).json({ success: false, message: 'Naya PIN purane PIN se alag hona chahiye' });
+    }
+    const user = await getUserByPhone(phone, cc);
+    if (!user) return res.status(404).json({ success: false, message: 'User nahi mila' });
+    if (!user.pin) return res.status(400).json({ success: false, message: 'PIN bana hua nahi hai. Naya PIN banao.' });
+    const isHashedPin = /^\$2[aby]\$/.test(user.pin);
+    const isValidPin = isHashedPin ? await bcrypt.compare(String(oldPin), user.pin) : user.pin === String(oldPin);
+    if (!isValidPin) return res.status(401).json({ success: false, message: 'Purana PIN galat hai' });
+    const hashedPin = await bcrypt.hash(String(newPin), 10);
+    const { data, error } = await supabase.from('users').update({ pin: hashedPin }).eq('phone', user.phone).select().single();
+    if (error) throw new Error(error.message);
+    res.json({ success: true, message: 'PIN Change Ho Gaya', user: publicUser(data) });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+};
+
+// 2. Jab PIN bhool jaye - Bina purane PIN ke, sirf Phone se Naya PIN save hoga
+exports.resetPin = async (req, res) => {
+  try {
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.body.phone, cc);
+    const newPin = req.body.newPin || req.body.new_pin || req.body.pin || '';
+    if (!phone) return res.status(400).json({ success: false, message: 'Valid phone chahiye' });
+    if (typeof newPin !== 'string' || !/^\d{4}$/.test(newPin)) {
+      return res.status(400).json({ success: false, message: '4 Digit PIN Chahiye' });
+    }
+    const user = await getUserByPhone(phone, cc);
+    if (!user) return res.status(404).json({ success: false, message: 'User nahi mila' });
+    const hashedPin = await bcrypt.hash(String(newPin), 10);
+    const { data, error } = await supabase.from('users').update({ pin: hashedPin }).eq('phone', user.phone).select().single();
+    if (error) throw new Error(error.message);
+    res.json({ success: true, message: 'Naya PIN Save Ho Gaya', user: publicUser(data) });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+};
+exports.forgotPin = exports.resetPin;
 
 exports.saveCity = async (req, res) => {
   try {
@@ -374,7 +422,6 @@ exports.saveProfile = async (req, res) => {
     if (country !== undefined) update.country = country;
     if (city !== undefined) update.city = city;
     if (role !== undefined) update.role = role;
-
     let user = await getUserByPhone(phone, cc);
     if (user) {
       const { data, error } = await supabase.from('users').update(update).eq('phone', user.phone).select().single();
@@ -675,29 +722,24 @@ exports.deleteShopForAdmin = async (req, res) => {
     const cc = getCountryCodeFromReq(req);
     const phone = normalizePhone(req.body.phone || req.body.fullPhone || req.query.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Shop ka Phone nahi mila' });
-
     const variants = phoneVariants(phone, cc);
     const deleted = {};
-
     try {
       const { data: p } = await supabase.from('products').delete().in('phone', variants).select();
       deleted.products = p ? p.length : 0;
     } catch (e) { deleted.products = 0; }
     try { await supabase.from('products').delete().in('owner_phone', variants); } catch (e) {}
     try { await supabase.from('products').delete().in('shop_phone', variants); } catch (e) {}
-
     try {
       const { data: c1 } = await supabase.from('worker_cards').delete().in('phone', variants).select();
       const { data: c2 } = await supabase.from('worker_cards').delete().in('owner_phone', variants).select();
       deleted.cards = (c1 ? c1.length : 0) + (c2 ? c2.length : 0);
     } catch (e) { deleted.cards = 0; }
-
     const user = await getUserByPhone(phone, cc);
     if (user) {
       const { data: u } = await supabase.from('users').delete().eq('phone', user.phone).select();
       deleted.users = u ? u.length : 0;
     } else deleted.users = 0;
-
     console.log('🗑️ Admin ne Shop Delete ki:', phone, deleted, '- Jaise kabhi thi hi nahi');
     return res.json({ success: true, message: 'Shop ka Sara Data Delete ho gaya - Jaise kabhi thi hi nahi', deleted });
   } catch (e) {
