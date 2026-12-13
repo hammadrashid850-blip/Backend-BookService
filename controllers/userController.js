@@ -51,8 +51,6 @@ const phoneVariants = (phone, countryCode) => {
     list.add('0' + local);
     list.add('00' + norm);
   }
-  // ===== FIX - Agar CountryCode nahi mila to 0 wale roop bhi add karo =====
-  // Pehle sirf 92 wale roop bante the, is liye 0300... wala User nahi milta tha
   if (!cc && norm.startsWith('0')) {
     list.add(norm.slice(1));
   }
@@ -85,7 +83,6 @@ const savePaymentToDB = async (qr, wa) => {
   await supabase.from('payment_settings').upsert(update, { onConflict: 'id' });
 };
 
-// ===== FINAL FIX - Sirf Admin Panel wala Validation + 0 wala Number bhi pehchano =====
 const validatePhoneFirstDigit = async (phone, reqCountryCode) => {
   const { data: countries } = await supabase.from('countries').select('*').eq('is_active', true);
   if (!countries || countries.length === 0) return null;
@@ -97,9 +94,6 @@ const validatePhoneFirstDigit = async (phone, reqCountryCode) => {
   if (!matched && reqCountryCode && !wanted) {
     matched = countries.find(c => String(getCountryField(c, 'name', 'countryName', 'country') || '').toLowerCase() === String(reqCountryCode).toLowerCase());
   }
-  // ===== FIX - Agar Frontend ne CountryCode nahi bheja to 0 wale Number se khud dhoondo =====
-  // Pehle: 0300... kabhi 92 se shuru nahi hota tha, is liye matched = null ho jata tha aur error aa jata tha
-  // Ab: 0300... ko 300... karke First Digit + Length se match karenge
   if (!matched) {
     const sorted = [...countries].sort((a, b) => normalizeCountryCode(getCountryField(b, 'code', 'dialCode', 'callingCode', 'countryCode')).length - normalizeCountryCode(getCountryField(a, 'code', 'dialCode', 'callingCode', 'countryCode')).length);
     const phoneWithout0 = phone.startsWith('0') ? phone.slice(1) : phone;
@@ -146,7 +140,6 @@ const getUserByPhone = async (phone, countryCode) => {
   return null;
 };
 
-// ===== FIX - Query se bhi CountryCode pakro, sirf Body se nahi =====
 const getCountryCodeFromReq = (req) => {
   let b = req.body || {};
   let q = req.query || {};
@@ -262,8 +255,6 @@ exports.verifyPin = async (req, res) => {
   }
 };
 
-// ===== ✅ NEW - Change PIN / Forgot PIN - Database se PIN change hoga =====
-// 1. Jab purana PIN yaad ho - Purana PIN verify karke Naya PIN save hoga
 exports.changePin = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
@@ -293,7 +284,6 @@ exports.changePin = async (req, res) => {
   }
 };
 
-// 2. Jab PIN bhool jaye - Bina purane PIN ke, sirf Phone se Naya PIN save hoga
 exports.resetPin = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
@@ -497,6 +487,7 @@ exports.deleteAccount = async (req, res) => {
   }
 };
 
+// ===== ✅ FINAL SUBSCRIPTION LOGIC - 31 Din Pure -> Lock -> Admin Approve -> 0 se Start =====
 exports.startSubscription = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
@@ -504,10 +495,29 @@ exports.startSubscription = async (req, res) => {
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
     const user = await getUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ success: false, message: 'User nahi mila' });
+    // Set the start date only if the stored value is still the one we just read.
     if (!user.shop_sub_start) {
-      const { data, error } = await supabase.from('users').update({ shop_sub_start: new Date().toISOString(), shop_force_lock: false, shop_lock_approved: false }).eq('phone', user.phone).select().single();
+      const startDate = new Date().toISOString();
+      let update = supabase.from('users').update({
+        shop_sub_start: startDate,
+        shop_force_lock: false,
+        shop_lock_approved: false,
+      }).eq('phone', user.phone);
+      if (user.shop_sub_start === null || user.shop_sub_start === undefined) {
+        update = update.is('shop_sub_start', null);
+      } else {
+        update = update.eq('shop_sub_start', user.shop_sub_start);
+      }
+      const { data, error } = await update.select().maybeSingle();
       if (error) throw new Error(error.message);
-      return res.json({ success: true, message: '31 Din Shuru Ho Gaye', shopSubStart: data.shop_sub_start });
+      if (data) {
+        return res.json({ success: true, message: '31 Din Shuru Ho Gaye', shopSubStart: data.shop_sub_start });
+      }
+      const latestUser = await getUserByPhone(phone, cc);
+      if (!latestUser?.shop_sub_start) {
+        return res.status(409).json({ success: false, message: 'Subscription start date set nahi ho saki' });
+      }
+      return res.json({ success: true, message: '31 Din Shuru Ho Gaye', shopSubStart: latestUser.shop_sub_start });
     }
     res.json({ success: true, message: '31 Din Shuru Ho Gaye', shopSubStart: user.shop_sub_start });
   } catch (e) {
@@ -517,8 +527,8 @@ exports.startSubscription = async (req, res) => {
 
 exports.getLockStatus = async (req, res) => {
   try {
-    const cc = req.query?.countryCode || req.query?.dialCode || '';
-    const phone = normalizePhone(req.params.phone, cc);
+    const cc = getCountryCodeFromReq(req);
+    const phone = normalizePhone(req.params.phone || req.body.phone || req.query.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
     const user = await getUserByPhone(phone, cc);
     if (!user || !user.shop_sub_start) {
@@ -528,25 +538,75 @@ exports.getLockStatus = async (req, res) => {
     const used = Math.floor(elapsedMs / (24 * 60 * 60 * 1000));
     const safeUsed = used < 0 ? 0 : used;
     const left = TOTAL_DAYS - safeUsed;
+    // ✅ 31 Din Pure hone par hi Lock hoga, us se pehle nahi
     const isLocked = elapsedMs >= TOTAL_MS || user.shop_force_lock === true;
-    res.json({ success: true, isLocked, daysLeft: left > 0 ? left : 0, daysUsed: safeUsed, shopForceLock: user.shop_force_lock, shopSubStart: user.shop_sub_start });
+    res.json({ success: true, isLocked, daysLeft: left > 0 ? left : 0, daysUsed: safeUsed > TOTAL_DAYS ? TOTAL_DAYS : safeUsed, shopForceLock: user.shop_force_lock, shopSubStart: user.shop_sub_start });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
 };
 
+// ✅ SIRF TAB RESET KARO JAB SHOP LOCK HO - NAHI TO PURANI DATE HI RAKHO
 const unlockShopByPhone = async (phone, source = 'admin', cc = '') => {
   const user = await getUserByPhone(phone, cc);
   if (!user) return null;
+
+  // Agar shop_sub_start hi nahi hai to pehli baar Start karo
+  if (!user.shop_sub_start) {
+    const startDate = new Date().toISOString();
+    let update = supabase.from('users').update({
+      shop_sub_start: startDate,
+      shop_last_pay: startDate,
+      shop_force_lock: false,
+      shop_lock_approved: true,
+      last_payment_source: source,
+    }).eq('phone', user.phone);
+    if (user.shop_sub_start === null || user.shop_sub_start === undefined) {
+      update = update.is('shop_sub_start', null);
+    } else {
+      update = update.eq('shop_sub_start', user.shop_sub_start);
+    }
+    const { data, error } = await update.select().maybeSingle();
+    if (error) return null;
+    if (data) return { user: data, restarted: true };
+    const latestUser = await getUserByPhone(phone, cc);
+    return latestUser ? { user: latestUser, restarted: false } : null;
+  }
+
+  const elapsedMs = new Date() - new Date(user.shop_sub_start);
+  const isExpired = elapsedMs >= TOTAL_MS;
+  const isForceLocked = user.shop_force_lock === true;
+
+  if (!isExpired) {
+    if (!isForceLocked) {
+      console.log('Unlock Skip - 31 din poore nahi hue; shop_sub_start barqarar hai:', phone);
+      return { user, restarted: false };
+    }
+
+    let update = supabase.from('users').update({
+      shop_force_lock: false,
+      shop_lock_approved: true,
+      last_payment_source: source,
+    }).eq('phone', user.phone).eq('shop_sub_start', user.shop_sub_start);
+    const { data, error } = await update.select().maybeSingle();
+    if (error) return null;
+    if (data) return { user: data, restarted: false };
+    const latestUser = await getUserByPhone(phone, cc);
+    return latestUser ? { user: latestUser, restarted: false } : null;
+  }
+
+  const startDate = new Date().toISOString();
   const { data, error } = await supabase.from('users').update({
-    shop_sub_start: new Date().toISOString(),
-    shop_last_pay: new Date().toISOString(),
+    shop_sub_start: startDate,
+    shop_last_pay: startDate,
     shop_force_lock: false,
     shop_lock_approved: true,
     last_payment_source: source,
-  }).eq('phone', user.phone).select().single();
+  }).eq('phone', user.phone).eq('shop_sub_start', user.shop_sub_start).select().maybeSingle();
   if (error) return null;
-  return data;
+  if (data) return { user: data, restarted: true };
+  const latestUser = await getUserByPhone(phone, cc);
+  return latestUser ? { user: latestUser, restarted: false } : null;
 };
 
 exports.unlockShop = async (req, res) => {
@@ -554,9 +614,12 @@ exports.unlockShop = async (req, res) => {
     const cc = getCountryCodeFromReq(req);
     const phone = normalizePhone(req.body.phone, cc);
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
-    const user = await unlockShopByPhone(phone, 'admin', cc);
-    if (!user) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
-    res.json({ success: true, message: 'Admin ne Approve kar diya, Shop Unlock Ho Gayi, Naye 31 Din Shuru' });
+    const result = await unlockShopByPhone(phone, 'admin', cc);
+    if (!result) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
+    const message = result.restarted
+      ? 'Admin ne Approve kar diya, naye 31 din shuru ho gaye'
+      : 'Admin ne Approve kar diya; pehle se chal rahi 31 din ki muddat barqarar hai';
+    res.json({ success: true, message, shopSubStart: result.user.shop_sub_start });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
@@ -744,6 +807,6 @@ exports.deleteShopForAdmin = async (req, res) => {
     return res.json({ success: true, message: 'Shop ka Sara Data Delete ho gaya - Jaise kabhi thi hi nahi', deleted });
   } catch (e) {
     console.log('Admin Delete Shop Error:', e.message);
-    return res.status(500).json({ success: false, message: e.message });
+    return res.json({ success: false, message: e.message });
   }
 };
