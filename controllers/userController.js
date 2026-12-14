@@ -2,9 +2,11 @@ const supabase = require('../config/supabase');
 const { uploadBase64ToSupabase } = require('../config/supabaseStorage');
 const bcrypt = require('bcryptjs');
 
-const TEST_MODE = false;
+// ✅ FINAL - 31 Din Wala Lock - Test Mode Khatam!
+// Ab 1 Din = 24 Ghante, Total = 31 Din
 const TOTAL_DAYS = 31;
-const TOTAL_MS = 31 * 24 * 60 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000; // 1 Din = 24 Ghante
+const TOTAL_MS = TOTAL_DAYS * DAY_MS; // Total = 31 Din
 
 // ===== PURE WORLD - Sirf Admin Panel wala Logic =====
 const normalizeCountryCode = (code) => {
@@ -61,12 +63,20 @@ const phoneVariants = (phone, countryCode) => {
   return [...list].filter(Boolean);
 };
 
+// ✅ FIX - publicUser Sirf Response me Aliases Bhejega - Database me Nahi!
+// Response me shopName / gmail / profilePic bhejna Sahi hai, Database me bhejna Galat hai!
 const publicUser = (user) => {
   if (!user) return null;
   const result = { ...user };
   delete result.pin;
   result._id = result.id;
+  result.name = result.name || '';
+  result.shopName = result.name || '';
+  result.email = result.email || '';
+  result.gmail = result.email || '';
   result.photo = result.photo || '';
+  result.profilePic = result.photo || '';
+  result.pic = result.photo || '';
   return result;
 };
 
@@ -396,7 +406,11 @@ exports.saveProfile = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
     const phone = normalizePhone(req.body.phone, cc);
+    // ✅ Sirf Asli Column lo - gmail / shopName / profilePic Database me Nahi Hain!
     let { name, email, photo, country, city, role } = req.body;
+    if (req.body.gmail && !email) email = req.body.gmail;
+    if (req.body.shopName && !name) name = req.body.shopName;
+    if (req.body.profilePic && !photo) photo = req.body.profilePic;
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
     const firstDigitError = await validatePhoneFirstDigit(phone, cc);
     if (firstDigitError) {
@@ -495,7 +509,6 @@ exports.startSubscription = async (req, res) => {
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
     const user = await getUserByPhone(phone, cc);
     if (!user) return res.status(404).json({ success: false, message: 'User nahi mila' });
-    // Set the start date only if the stored value is still the one we just read.
     if (!user.shop_sub_start) {
       const startDate = new Date().toISOString();
       let update = supabase.from('users').update({
@@ -525,6 +538,7 @@ exports.startSubscription = async (req, res) => {
   }
 };
 
+// ✅ FINAL - Har 31 Din Baad Lock
 exports.getLockStatus = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
@@ -535,10 +549,9 @@ exports.getLockStatus = async (req, res) => {
       return res.json({ success: true, isLocked: false, daysLeft: TOTAL_DAYS, daysUsed: 0, shopForceLock: false });
     }
     const elapsedMs = new Date() - new Date(user.shop_sub_start);
-    const used = Math.floor(elapsedMs / (24 * 60 * 60 * 1000));
+    const used = Math.floor(elapsedMs / DAY_MS);
     const safeUsed = used < 0 ? 0 : used;
     const left = TOTAL_DAYS - safeUsed;
-    // ✅ 31 Din Pure hone par hi Lock hoga, us se pehle nahi
     const isLocked = elapsedMs >= TOTAL_MS || user.shop_force_lock === true;
     res.json({ success: true, isLocked, daysLeft: left > 0 ? left : 0, daysUsed: safeUsed > TOTAL_DAYS ? TOTAL_DAYS : safeUsed, shopForceLock: user.shop_force_lock, shopSubStart: user.shop_sub_start });
   } catch (e) {
@@ -550,8 +563,6 @@ exports.getLockStatus = async (req, res) => {
 const unlockShopByPhone = async (phone, source = 'admin', cc = '') => {
   const user = await getUserByPhone(phone, cc);
   if (!user) return null;
-
-  // Agar shop_sub_start hi nahi hai to pehli baar Start karo
   if (!user.shop_sub_start) {
     const startDate = new Date().toISOString();
     let update = supabase.from('users').update({
@@ -572,17 +583,14 @@ const unlockShopByPhone = async (phone, source = 'admin', cc = '') => {
     const latestUser = await getUserByPhone(phone, cc);
     return latestUser ? { user: latestUser, restarted: false } : null;
   }
-
   const elapsedMs = new Date() - new Date(user.shop_sub_start);
   const isExpired = elapsedMs >= TOTAL_MS;
   const isForceLocked = user.shop_force_lock === true;
-
   if (!isExpired) {
     if (!isForceLocked) {
-      console.log('Unlock Skip - 31 din poore nahi hue; shop_sub_start barqarar hai:', phone);
+      console.log('Unlock Skip - 31 din pure nahi hue; shop_sub_start barqarar hai:', phone);
       return { user, restarted: false };
     }
-
     let update = supabase.from('users').update({
       shop_force_lock: false,
       shop_lock_approved: true,
@@ -594,7 +602,6 @@ const unlockShopByPhone = async (phone, source = 'admin', cc = '') => {
     const latestUser = await getUserByPhone(phone, cc);
     return latestUser ? { user: latestUser, restarted: false } : null;
   }
-
   const startDate = new Date().toISOString();
   const { data, error } = await supabase.from('users').update({
     shop_sub_start: startDate,
@@ -617,8 +624,8 @@ exports.unlockShop = async (req, res) => {
     const result = await unlockShopByPhone(phone, 'admin', cc);
     if (!result) return res.status(404).json({ success: false, message: 'Shop nahi mili' });
     const message = result.restarted
-      ? 'Admin ne Approve kar diya, naye 31 din shuru ho gaye'
-      : 'Admin ne Approve kar diya; pehle se chal rahi 31 din ki muddat barqarar hai';
+      ? 'Admin ne Approve kar diya, naya 31 Din shuru ho gaya'
+      : 'Admin ne Approve kar diya; pehle se chal raha 31 Din barqarar hai';
     res.json({ success: true, message, shopSubStart: result.user.shop_sub_start });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
@@ -639,17 +646,39 @@ exports.lockShop = async (req, res) => {
   }
 };
 
+// ✅ FIX - reportShopLock Ab Sirf Asli Column Save Karega!
 exports.reportShopLock = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
     const phone = normalizePhone(req.body.phone, cc);
     const isLocked = req.body.isLocked;
     const daysUsed = req.body.daysUsed;
+    const name = req.body.name || req.body.shopName || '';
+    const email = req.body.email || req.body.gmail || '';
+    const photo = req.body.photo || req.body.profilePic || req.body.image || req.body.avatar || '';
+    const city = req.body.city || '';
+    const country = req.body.country || '';
     if (phone) {
-      console.log('Lock Report mili:', phone, 'Locked:', isLocked, 'DaysUsed:', daysUsed);
+      console.log('Lock Report mili:', phone, 'Locked:', isLocked, 'DaysUsed:', daysUsed, 'Name:', name, 'Email:', email, 'Photo:', photo ? 'Hai' : 'Nahi');
+      const user = await getUserByPhone(phone, cc);
+      if (user) {
+        // ✅ Sirf Ye 5 Column Hain Supabase me - Baaki Bhejne se Pura Update Fail Ho Jata Tha!
+        const update = {};
+        if (name) update.name = name;
+        if (email) update.email = email;
+        if (photo) update.photo = photo;
+        if (city) update.city = city;
+        if (country) update.country = country;
+        if (Object.keys(update).length > 0) {
+          const { error } = await supabase.from('users').update(update).eq('phone', user.phone);
+          if (error) console.log('❌ Lock Report Save Fail:', error.message);
+          else console.log('✅ Lock Report SAVE ho gayi');
+        }
+      }
     }
     res.json({ success: true, message: 'Lock Report Save Ho Gayi' });
   } catch (e) {
+    console.log('Report Error:', e.message);
     res.json({ success: true, message: 'Lock Report mil gayi' });
   }
 };
@@ -703,6 +732,7 @@ exports.deletePaymentAccount = async (req, res) => {
   res.json({ success: true, message: 'QR + WhatsApp Delete ho gaya' });
 };
 
+// ✅ FINAL - Admin Panel me bhi Har 31 Din Baad Lock
 exports.getLockedShops = async (req, res) => {
   try {
     const { data: all } = await supabase.from('users').select('*').order('updated_at', { ascending: false });
@@ -710,19 +740,24 @@ exports.getLockedShops = async (req, res) => {
     for (const u of (all || [])) {
       if (!u.shop_sub_start && !u.shop_force_lock) continue;
       const elapsedMs = u.shop_sub_start ? (new Date() - new Date(u.shop_sub_start)) : 0;
-      const used = Math.floor(elapsedMs / (24 * 60 * 60 * 1000));
+      const used = Math.floor(elapsedMs / DAY_MS);
       const safeUsed = used < 0 ? 0 : used;
       const left = TOTAL_DAYS - safeUsed;
       const isLocked = elapsedMs >= TOTAL_MS || u.shop_force_lock === true;
       if (!isLocked) continue;
+      // ✅ Response me Aliases bhej rahe hain - Database me nahi!
       locked.push({
         _id: u.id,
         phone: u.phone,
         name: u.name || 'Naam nahi hai',
+        shopName: u.name || 'Naam nahi hai',
         email: u.email || '',
+        gmail: u.email || '',
         city: u.city || '',
         country: u.country || '',
         photo: u.photo || '',
+        profilePic: u.photo || '',
+        pic: u.photo || '',
         role: u.role || 'shop',
         shopSubStart: u.shop_sub_start,
         shopLastPay: u.shop_last_pay || null,
@@ -741,6 +776,7 @@ exports.getLockedShops = async (req, res) => {
   }
 };
 
+// ✅ FINAL - Admin Panel me bhi Har 31 Din Baad Lock
 exports.getAllShopsForAdmin = async (req, res) => {
   try {
     const { data: all } = await supabase.from('users').select('*').eq('role', 'shop').order('updated_at', { ascending: false });
@@ -750,7 +786,7 @@ exports.getAllShopsForAdmin = async (req, res) => {
       let isLocked = false;
       if (u.shop_sub_start) {
         const elapsedMs = new Date() - new Date(u.shop_sub_start);
-        const used = Math.floor(elapsedMs / (24 * 60 * 60 * 1000));
+        const used = Math.floor(elapsedMs / DAY_MS);
         daysUsed = used < 0 ? 0 : used;
         daysLeft = TOTAL_DAYS - daysUsed;
         if (daysLeft < 0) daysLeft = 0;
@@ -760,10 +796,14 @@ exports.getAllShopsForAdmin = async (req, res) => {
         _id: u.id,
         phone: u.phone,
         name: u.name || 'Naam nahi hai',
+        shopName: u.name || 'Naam nahi hai',
         email: u.email || '',
+        gmail: u.email || '',
         city: u.city || '',
         country: u.country || '',
         photo: u.photo || '',
+        profilePic: u.photo || '',
+        pic: u.photo || '',
         role: u.role || 'shop',
         shopSubStart: u.shop_sub_start || null,
         shopLastPay: u.shop_last_pay || null,
