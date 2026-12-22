@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const supabase = require('../config/supabase'); // NAYA - Ad Model ki jagah
+const supabase = require('../config/supabase');
 const { v2: cloudinary } = require('cloudinary');
 const multer = require('multer');
 
@@ -39,9 +39,11 @@ const uploadToCloudinary = (buffer, mediaType) => {
   });
 };
 
-// Ad ko Frontend wale format me badalna
+// ===== NEW - Home Card wala field bhi Frontend ko bhejna =====
 function formatAd(row) {
   if (!row) return row;
+  // Supabase se 'true' / true / 'false' kuch bhi aaye, sahi Boolean bana do
+  const isHome = row.show_on_home === true || row.show_on_home === 'true' || row.is_home_card === true || row.is_home_card === 'true' || row.placement === 'customerHome' || row.showOnHome === true || row.showOnHome === 'true';
   return {
     ...row,
     id: row.id,
@@ -60,28 +62,36 @@ function formatAd(row) {
     cloudinaryId: row.public_id,
     isActive: row.is_active,
     createdAt: row.created_at,
-    // 👇 NAYA - Install Button ke liye - Purana kuch nahi badla
     installButtonText: row.install_button_text || '',
     installLink: row.install_link || '',
     installButtonLink: row.install_link || '',
+    // ===== NEW - Home Card ke liye =====
+    showOnHome: isHome,
+    show_on_home: isHome,
+    isHomeCard: isHome,
+    is_home_card: isHome,
+    placement: isHome ? 'customerHome' : (row.placement || 'ads'),
   };
 }
 
 const createAd = async (req, res) => {
   try {
-    // 👇 NAYA - Sirf ye 2 cheezen add ki hain, baaki sab waisa hi hai
-    const { title, videoUrl, imageUrl, duration, role, target, audience, mediaType, type, base64, installButtonText, install_button_text, installLink, install_link, installButtonLink } = req.body;
+    const { title, videoUrl, imageUrl, duration, role, target, audience, mediaType, type, base64, installButtonText, install_button_text, installLink, install_link, installButtonLink, showOnHome, show_on_home, isHomeCard, is_home_card, placement } = req.body;
 
-    // 👇 NAYA - Admin Panel se jo bhi naam aaye handle ho jayega
     const finalInstallText = installButtonText || install_button_text || '';
     let finalInstallLink = installLink || install_link || installButtonLink || '';
     finalInstallLink = String(finalInstallLink).trim();
+
+    // ===== NEW - AdminPanel se Home Card wala checkbox padhna =====
+    // AdminPanel FormData se 'true' / 'false' String me aayega, is liye dono check kiya
+    const finalShowOnHome = showOnHome === true || showOnHome === 'true' || show_on_home === true || show_on_home === 'true' || isHomeCard === true || isHomeCard === 'true' || is_home_card === true || is_home_card === 'true' || placement === 'customerHome';
+    const finalPlacement = finalShowOnHome ? 'customerHome' : (placement || 'ads');
 
     let finalUrl = videoUrl || imageUrl || '';
     let publicId = '';
     const file = req.file || (Array.isArray(req.files) ? req.files[0] : (req.files?.file?.[0] || req.files?.media?.[0] || req.files?.video?.[0] || req.files?.image?.[0]));
     if (file) {
-      const finalType = mediaType || type || (file.mimetype?.includes('video') ? 'video' : 'image');
+      const finalType = finalShowOnHome ? 'image' : (mediaType || type || (file.mimetype?.includes('video') ? 'video' : 'image'));
       const uploaded = await uploadToCloudinary(file.buffer, finalType);
       finalUrl = uploaded.secure_url;
       publicId = uploaded.public_id;
@@ -98,10 +108,13 @@ const createAd = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Video / Image nahi mila' });
     }
     const finalTarget = target || audience || role || 'both';
-    const finalMediaType = mediaType || type || (finalUrl.includes('.mp4') ? 'video' : 'image');
+    const finalMediaType = finalShowOnHome ? 'image' : (mediaType || type || (finalUrl.includes('.mp4') ? 'video' : 'image'));
 
-    // Supabase me Save - MongoDB wala new Ad() hata diya
-    const { data: newAd, error } = await supabase.from('ads').insert([{
+    // ===== NEW - Supabase me Home Card wale column ke saath save =====
+    let newAd = null;
+    let insertError = null;
+    // Pehle Home wale column ke saath try karo
+    const { data: tryData, error: tryError } = await supabase.from('ads').insert([{
       title: title || 'Sponsored',
       media_url: finalUrl,
       media_type: finalMediaType,
@@ -111,12 +124,37 @@ const createAd = async (req, res) => {
       audience: finalTarget,
       public_id: publicId,
       is_active: true,
-      // 👇 NAYA - Sirf ye 2 lines add ki hain
       install_button_text: finalInstallText,
       install_link: finalInstallLink,
+      show_on_home: finalShowOnHome,
+      is_home_card: finalShowOnHome,
+      placement: finalPlacement,
     }]).select().single();
 
-    if (error) throw new Error(error.message);
+    if (tryError) {
+      // Agar Supabase me column abhi nahi bana to purane tarike se save kar do - Ad to save ho jaye
+      console.log('Home column nahi mila, purane tarike se save kar raha hun:', tryError.message);
+      const { data: fallbackData, error: fallbackError } = await supabase.from('ads').insert([{
+        title: title || 'Sponsored',
+        media_url: finalUrl,
+        media_type: finalMediaType,
+        duration: Number(duration) || 10,
+        role: finalTarget,
+        target: finalTarget,
+        audience: finalTarget,
+        public_id: publicId,
+        is_active: true,
+        install_button_text: finalInstallText,
+        install_link: finalInstallLink,
+      }]).select().single();
+      if (fallbackError) throw new Error(fallbackError.message);
+      newAd = fallbackData;
+      insertError = null;
+    } else {
+      newAd = tryData;
+    }
+
+    if (insertError) throw new Error(insertError.message);
 
     res.json({ success: true, message: 'Ad Supabase me save ho gaya', ad: formatAd(newAd) });
   } catch (e) {
@@ -146,7 +184,6 @@ router.get('/active', async (req, res) => {
     const { data: allAds, error } = await supabase.from('ads').select('*').eq('is_active', true).order('created_at', { ascending: true });
     if (error) throw new Error(error.message);
 
-    // Filter - Pehle jaisa hi, role match ya both / all
     const ads = (allAds || []).filter(a => {
       const roles = [a.role, a.target, a.audience];
       return roles.includes(role) || roles.includes('both') || roles.includes('all') || (role === 'shop' && roles.includes('shop'));
