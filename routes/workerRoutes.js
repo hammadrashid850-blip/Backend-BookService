@@ -24,6 +24,9 @@ const phoneVariants = (phone) => {
 // Card ko Frontend wale format me badalna - taake App ko fark na lage
 function formatCard(row) {
   if (!row) return row;
+  // ===== FIX - Online / Offline - App tak isOnline jayega =====
+  const online = row.is_online ?? row.isOnline ?? row.online ?? true;
+  const isOnline = !(online === false || online === 'false' || online === 0 || online === '0');
   return {
     ...row,
     id: row.id,
@@ -44,6 +47,9 @@ function formatCard(row) {
     shopCity: row.city,
     location: row.city,
     country: row.country || '',
+    isOnline: isOnline,
+    is_online: isOnline,
+    online: isOnline,
   };
 }
 
@@ -52,20 +58,15 @@ router.post('/save-profile', async (req, res) => {
   try {
     const { phone, name, profilePic, category } = req.body;
     if (!phone) return res.json({ success: false, message: 'Phone chahiye' });
-
-    // Pic agar base64 hai to pehle Supabase Storage par daalo, Link lo
     let finalPic = profilePic || '';
     if (finalPic && finalPic.startsWith('data:image')) {
       finalPic = await uploadBase64ToSupabase(finalPic, 'profile');
     }
-
-    // Pehle check karo Worker pehle se hai ya nahi
     const { data: existing } = await supabase
       .from('users')
       .select('*')
       .eq('phone', phone)
       .maybeSingle();
-
     let worker;
     if (existing) {
       const { data, error } = await supabase
@@ -89,15 +90,12 @@ router.post('/save-profile', async (req, res) => {
       if (error) throw new Error(error.message);
       worker = data;
     }
-
-    // Frontend wale format me bhejo
     const formatted = {
       ...worker,
       profilePic: worker.photo,
       photo: worker.photo,
       photoUrl: worker.photo,
     };
-
     res.json({ success: true, worker: formatted });
   } catch (e) {
     res.json({ success: false, message: e.message });
@@ -113,36 +111,26 @@ router.post('/save-card', async (req, res) => {
       return res.status(400).json({ success: false, message: 'Owner phone chahiye' });
     }
     if (!phone) return res.status(400).json({ success: false, message: 'Card phone chahiye' });
-
     const variants = phoneVariants(normalizedOwnerPhone);
-
-    // Count - Supabase se
     const { count, error: countError } = await supabase
       .from('worker_cards')
       .select('*', { count: 'exact', head: true })
       .in('owner_phone', variants);
-
     if (countError) return res.status(500).json({ success: false, message: countError.message });
-
     console.log(' Save Card - Is Phone pe pehle se:', count, '/', MAX_WORKER_CARDS);
-
     if (count >= MAX_WORKER_CARDS) {
       return res.status(400).json({
         success: false,
         message: `Limit Khatam! Ek Phone par sirf ${MAX_WORKER_CARDS} Worker Card add kar sakte ho. Naya add karne ke liye pehle purana delete karo.`
       });
     }
-
     const finalCity = (city || cityName || shopCity || location || '').toString().trim();
     console.log('💾 Card Save - City:', finalCity || 'KOI CITY NAHI AAYI');
-
-    // Pic - Agar base64 hai to pehle Supabase Storage par daalo, Link lo
     let finalPhoto = photo || profilePic || '';
     if (finalPhoto && finalPhoto.startsWith('data:image')) {
       console.log('📸 Worker Card Pic Supabase Storage par ja rahi hai...');
       finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
     }
-
     const { data: card, error } = await supabase
       .from('worker_cards')
       .insert([{
@@ -150,15 +138,15 @@ router.post('/save-card', async (req, res) => {
         phone: phone,
         name: name || '',
         category: category || '',
-        pic_url: finalPhoto, // Yahan sirf Link jayega
+        pic_url: finalPhoto,
         city: finalCity || 'Karachi',
         country: country || '',
+        // ===== FIX - Naya Card bante hi Online hoga - Taake Customer ko dikhe =====
+        is_online: true,
       }])
       .select()
       .single();
-
     if (error) throw new Error(error.message);
-
     res.json({ success: true, message: `Card Add Ho Gaya ${count + 1}/${MAX_WORKER_CARDS}`, card: formatCard(card) });
   } catch (e) {
     console.log('SAVE CARD ERROR:', e.message);
@@ -166,22 +154,39 @@ router.post('/save-card', async (req, res) => {
   }
 });
 
+// ===== FIX - Online / Offline Route - WorkerHomeScreen isi ko call karta hai =====
+// POST /api/worker/online-status - Body: { ownerPhone, isOnline }
+router.post('/online-status', async (req, res) => {
+  try {
+    const ownerPhone = typeof (req.body.ownerPhone || req.body.phone || "") === 'string' ? (req.body.ownerPhone || req.body.phone || "").replace(/\D/g, '') : "";
+    if (!ownerPhone) return res.status(400).json({ success: false, message: 'Phone nahi mila' });
+    const raw = req.body.isOnline ?? req.body.is_online ?? req.body.online;
+    const isOnline = !(raw === false || raw === 'false' || raw === 0 || raw === '0');
+    const variants = phoneVariants(ownerPhone);
+    const { data, error } = await supabase
+      .from('worker_cards')
+      .update({ is_online: isOnline })
+      .in('owner_phone', variants)
+      .select();
+    if (error) return res.status(500).json({ success: false, message: error.message });
+    console.log(isOnline ? '🟢 Worker ONLINE:' : '🔴 Worker OFFLINE:', ownerPhone, '| Cards:', (data || []).length);
+    res.json({ success: true, message: isOnline ? 'Online ho gaye - Card Customer ko show ho raha hai' : 'Offline ho gaye - Card Customer ko chhupa diya', isOnline, cards: (data || []).map(formatCard) });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
 // List - Supabase se
 router.get('/list', async (req, res) => {
   try {
     const city = (req.query.city || '').toString().trim();
     console.log('📍 Customer Card List - City Filter:', city || 'KOI FILTER NAHI');
-
     const { data, error } = await supabase
       .from('worker_cards')
       .select('*')
       .order('created_at', { ascending: false });
-
     if (error) throw new Error(error.message);
-
     let workers = (data || []).map(formatCard);
-
-    // City Filter - Pehle jaisa hi, City khaali wale bhi dikhenge
+    // ===== FIX - Customer wali List - Sirf Online wale Card dikhao - Offline wala chhupa do =====
+    workers = workers.filter(w => w.isOnline === true);
     if (city) {
       const lowerCity = city.toLowerCase();
       workers = workers.filter(w => {
@@ -189,7 +194,6 @@ router.get('/list', async (req, res) => {
         return c1 === lowerCity || !c1 || c1 === '';
       });
     }
-
     console.log('📍 Customer ko Cards mile:', workers.length);
     res.json({ success: true, workers, cards: workers });
   } catch (e) {

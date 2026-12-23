@@ -59,7 +59,6 @@ app.post('/api/payment-settings', async (req, res) => {
   const wa = req.body.whatsappNumber || req.body.whatsapp || req.body.paymentWhatsapp || '';
   console.log('SAVE PAYMENT AAYA - QR Length:', qr ? qr.length : 0, 'WhatsApp:', wa);
   if (!qr && !wa) return res.json({ success: false, message: 'QR ya WhatsApp kuch to bhejo' });
-  // QR agar base64 hai to Supabase Storage par daalo
   if (qr && qr.startsWith('data:image')) {
     qr = await uploadBase64ToSupabase(qr, 'payment');
   }
@@ -75,7 +74,7 @@ app.post('/api/upload-payment-qr', async (req, res) => {
   if (!qr || qr.length < 100) return res.json({ success: false, message: 'Pehle QR Pic select karo!' });
   let finalQr = qr;
   if (qr.startsWith('data:image')) {
-    finalQr = await uploadBase64ToSupabase(qr, 'payment'); // Supabase Storage
+    finalQr = await uploadBase64ToSupabase(qr, 'payment');
   }
   await savePaymentToDB(finalQr, wa);
   res.json({ success: true, message: 'QR + WhatsApp Save ho gaya', whatsappNumber: wa });
@@ -94,7 +93,6 @@ app.delete('/api/payment-accounts', async (req, res) => {
   res.json({ success: true, message: 'QR + WhatsApp Delete ho gaya' });
 });
 
-// Photo Upload - Shop / Customer / Owner Pic - SUPABASE STORAGE par
 app.post('/api/upload-photo', upload.single('photo'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, message: 'Photo nahi mili' });
@@ -107,7 +105,6 @@ app.post('/api/upload-photo', upload.single('photo'), async (req, res) => {
   }
 });
 
-// Worker / Cards Pic - SUPABASE STORAGE par
 app.post('/api/worker/upload-photo', upload.single('photo'), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ success: false, message: 'Photo nahi mili' });
@@ -130,14 +127,13 @@ app.post('/api/cards/upload-photo', upload.single('photo'), async (req, res) => 
   }
 });
 
-// Card Direct Add - Supabase Database + Supabase Storage
 app.post('/api/worker/add-card-direct', async (req, res) => {
   try {
     const { ownerPhone, name, phone, category, photo, photoUrl, profilePic, city, cityName } = req.body;
     if (!name || !phone || !category) return res.json({ success: false, message: 'Naam, Phone, Category lazmi hai' });
     let finalPhoto = photo || photoUrl || profilePic || 'https://i.pravatar.cc/100?img=22';
     if (finalPhoto && finalPhoto.startsWith('data:image')) {
-      finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards'); // Supabase Storage
+      finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
     }
     const { data: card, error } = await supabase.from('worker_cards').insert([{
       owner_phone: ownerPhone,
@@ -146,6 +142,7 @@ app.post('/api/worker/add-card-direct', async (req, res) => {
       category,
       pic_url: finalPhoto,
       city: city || cityName || 'Karachi',
+      is_online: true,
     }]).select().single();
     if (error) return res.json({ success: false, message: 'Supabase me Save nahi hua: ' + error.message });
     res.json({ success: true, message: 'Card Supabase me Save ho gaya', card });
@@ -184,7 +181,6 @@ app.post('/api/update-last-seen', async (req, res) => {
   }
 });
 
-// ===== ADMIN DELETE SHOP - Routes se UPAR rakha hai, taake userRoutes is ko pakar na le =====
 const getLast10 = (p) => {
   if (!p) return '';
   const d = String(p).replace(/\D/g, '');
@@ -307,6 +303,38 @@ app.delete('/api/user/admin/delete-shop', async (req, res) => {
     res.json({ success: false, message: 'Shop Delete nahi hui: ' + e.message });
   }
 });
+
+// ===== FIX - Online / Offline - Seedha server.js me - 404 se UPAR rakha hai - Taake Route mile =====
+const getPhoneVariants = (rawPhone) => {
+  const p = String(rawPhone || '').replace(/\D/g, '');
+  if (!p) return [];
+  const variants = [p];
+  if (p.startsWith('92')) { variants.push('0' + p.slice(2)); variants.push(p.slice(2)); variants.push('+' + p); }
+  if (p.startsWith('0')) { variants.push('92' + p.slice(1)); variants.push(p.slice(1)); }
+  return [...new Set(variants)];
+};
+
+const onlineStatusHandler = async (req, res) => {
+  try {
+    const rawPhone = req.body.ownerPhone || req.body.phone || "";
+    const p = String(rawPhone).replace(/\D/g, '');
+    if (!p) return res.status(400).json({ success: false, message: 'Phone nahi mila' });
+    const raw = req.body.isOnline ?? req.body.is_online ?? req.body.online;
+    const isOnline = !(raw === false || raw === 'false' || raw === 0 || raw === '0');
+    const variants = getPhoneVariants(p);
+    const { data, error } = await supabase
+      .from('worker_cards')
+      .update({ is_online: isOnline })
+      .in('owner_phone', variants)
+      .select();
+    if (error) return res.status(500).json({ success: false, message: error.message });
+    console.log(isOnline ? '🟢 Worker ONLINE:' : '🔴 Worker OFFLINE:', p, '| Cards Updated:', (data || []).length);
+    res.json({ success: true, message: isOnline ? 'Online ho gaye - Card Customer ko show ho raha hai' : 'Offline ho gaye - Card Customer ko chhupa diya', isOnline, cards: data || [] });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+};
+
+app.post('/api/worker/online-status', onlineStatusHandler);
+app.post('/api/cards/online-status', onlineStatusHandler);
 
 app.use('/api/ads', require('./routes/adRoutes'));
 app.use('/api/user', userRoutes);

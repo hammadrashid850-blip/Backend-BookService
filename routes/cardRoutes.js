@@ -21,6 +21,9 @@ const cleanCity = (c) => (typeof c === 'string' ? c.trim() : '');
 // Card ko Frontend wale format me badalna - taake App ko fark na lage
 function formatCard(row) {
   if (!row) return row;
+  // ===== FIX - Online / Offline - Backend se App tak isOnline jayega =====
+  const online = row.is_online ?? row.isOnline ?? row.online ?? true;
+  const isOnline = !(online === false || online === 'false' || online === 0 || online === '0');
   return {
     ...row,
     id: row.id,
@@ -36,6 +39,9 @@ function formatCard(row) {
     city: row.city,
     cityName: row.city,
     shopCity: row.city,
+    isOnline: isOnline,
+    is_online: isOnline,
+    online: isOnline,
   };
 }
 
@@ -83,6 +89,8 @@ async function saveCardHandler(req, res) {
         category: req.body.category || '',
         city: req.body.city || req.body.cityName || req.body.shopCity || 'Karachi',
         pic_url: finalPhoto, // Yahan sirf Link jayega, base64 nahi
+        // ===== FIX - Naya Card bante hi Online hoga - Taake Customer ko dikhe =====
+        is_online: req.body.isOnline ?? req.body.is_online ?? req.body.online ?? true,
       }])
       .select()
       .single();
@@ -98,6 +106,32 @@ async function saveCardHandler(req, res) {
 router.post('/', saveCardHandler);
 router.post('/save-card', saveCardHandler);
 
+// ===== FIX - Online / Offline Route - WorkerHomeScreen isi ko call karta hai =====
+// POST /worker/online-status - Body: { ownerPhone, isOnline }
+// Worker Online karega to uske saare Cards Online, Offline karega to saare Offline
+router.post('/online-status', async (req, res) => {
+  try {
+    const ownerPhone = normalizePhone(req.body.ownerPhone || req.body.phone || "");
+    if (!ownerPhone) return res.status(400).json({ success: false, message: 'Phone nahi mila' });
+
+    const raw = req.body.isOnline ?? req.body.is_online ?? req.body.online;
+    const isOnline = !(raw === false || raw === 'false' || raw === 0 || raw === '0');
+
+    const variants = phoneVariants(ownerPhone);
+
+    const { data, error } = await supabase
+      .from('worker_cards')
+      .update({ is_online: isOnline })
+      .in('owner_phone', variants)
+      .select();
+
+    if (error) return res.status(500).json({ success: false, message: error.message });
+
+    console.log(isOnline ? '🟢 Worker ONLINE:' : '🔴 Worker OFFLINE:', ownerPhone, '| Cards Updated:', (data || []).length);
+    res.json({ success: true, message: isOnline ? 'Online ho gaye - Card Customer ko show ho raha hai' : 'Offline ho gaye - Card Customer ko chhupa diya', isOnline, cards: (data || []).map(formatCard) });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
 router.get('/list', async (req, res) => {
   try {
     const city = cleanCity(req.query.city || "");
@@ -109,6 +143,9 @@ router.get('/list', async (req, res) => {
     if (error) return res.status(500).json({ success: false, message: error.message });
 
     let cards = (data || []).map(formatCard);
+
+    // ===== FIX - Customer wali List - Sirf Online wale Card dikhao - Offline wala chhupa do =====
+    cards = cards.filter(c => c.isOnline === true);
 
     // City Filter - Pehle jaisa hi, City khaali wale bhi dikhenge
     if (city) {
@@ -142,7 +179,7 @@ router.delete('/:id', async (req, res) => {
 
 router.get('/:ownerPhone', async (req, res) => {
   try {
-    if (req.params.ownerPhone === 'list' || req.params.ownerPhone === 'save-card') return res.status(404).json({ success: false, message: 'Not found' });
+    if (req.params.ownerPhone === 'list' || req.params.ownerPhone === 'save-card' || req.params.ownerPhone === 'online-status') return res.status(404).json({ success: false, message: 'Not found' });
 
     const ownerPhone = normalizePhone(req.params.ownerPhone);
     if (!ownerPhone) return res.status(400).json({ success: false, message: 'Valid owner phone chahiye' });
@@ -158,6 +195,8 @@ router.get('/:ownerPhone', async (req, res) => {
 
     if (error) return res.status(500).json({ success: false, message: error.message });
 
+    // ===== FIX - Worker ko apne SAAB Card dikhenge - Offline wala bhi - Taake usko pata chale =====
+    // Is liye yahan Online wala filter NAHI lagaya - Sirf /list me lagaya hai
     let cards = (data || []).map(formatCard);
 
     if (city) {
