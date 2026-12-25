@@ -3,8 +3,6 @@ const { uploadBase64ToSupabase } = require('../config/supabaseStorage');
 
 const MAX_PRODUCTS_PER_SHOP = parseInt(process.env.MAX_PRODUCTS_PER_SHOP) || 50;
 
-// ===== PURE WORLD - Koi hard-coded 92 / 91 / Country nahi hai =====
-// Users controller wali logic - Code Admin se aayega, yahan fix nahi hoga
 const normalizeCountryCode = (code) => {
   if (!code) return '';
   let s = String(code).replace(/\D/g, '');
@@ -12,28 +10,21 @@ const normalizeCountryCode = (code) => {
   return s;
 };
 
-// Phone ko saaf karo - Sirf digit rakho, + / Space / - hata do
 const normalizePhone = (phone, countryCode) => {
   if (!phone || typeof phone !== 'string') return '';
   let s = phone.replace(/\D/g, '');
   if (!s) return '';
   if (s.startsWith('00')) s = s.slice(2);
   const cc = normalizeCountryCode(countryCode);
-  // 1. Phone me pehle se hi Admin wala Code hai - waisa hi rakho
   if (cc && s.startsWith(cc) && s.length > 10) return s;
-  // 2. Phone 0 se shuru hai - 0 hata kar Admin wala Code lagao
   if (s.startsWith('0')) {
     if (cc) return cc + s.slice(1);
     return s;
   }
-  // 3. Sirf Local hai - Admin wala Code lagao
   if (cc) return cc + s;
   return s;
 };
 
-// ===== PURE WORLD - Phone ke sare roop - Aakhri 10 digit se pehchano =====
-// Chahe 0300... ho, 92300... ho, +92300... ho, ya kisi aur Country ka ho
-// Sab ka aakhri 10 digit ek hi hoga, usi se match karenge
 const getLast10 = (p) => {
   const s = String(p || '').replace(/\D/g, '');
   if (!s) return '';
@@ -45,9 +36,7 @@ const isSamePhone = (a, b) => {
   const la = getLast10(a);
   const lb = getLast10(b);
   if (!la || !lb) return false;
-  // Agar dono ke aakhri 10 digit same hain to ek hi Number hai - Country koi bhi ho
   if (la === lb) return true;
-  // Agar pura Number hi same hai to bhi same hai
   const na = String(a).replace(/\D/g, '');
   const nb = String(b).replace(/\D/g, '');
   return na === nb;
@@ -65,7 +54,6 @@ const phoneVariants = (phone, countryCode) => {
     list.add('0' + last10);
     list.add('00' + p);
   }
-  // Agar CountryCode mila hai to us wale roop bhi add karo
   const cc = normalizeCountryCode(countryCode);
   if (cc && p.startsWith(cc)) {
     const local = p.slice(cc.length);
@@ -97,7 +85,6 @@ const findUserByPhone = async (phone, countryCode) => {
   if (!variants.length) return null;
   const { data } = await supabase.from('users').select('*').in('phone', variants).maybeSingle();
   if (data) return data;
-  // ===== FIX - Agar Variant se na mile to Aakhri 10 digit se dhoondo - Pure World =====
   const { data: all } = await supabase.from('users').select('*').limit(500);
   const found = (all || []).find(u => isSamePhone(u.phone, phone));
   return found || null;
@@ -137,8 +124,10 @@ const fixProductForShow = (p) => {
   obj.showPhone = displayNumber;
   obj.phone = obj.phone || obj.owner_phone || "";
   obj.ownerPhone = obj.owner_phone || obj.phone || "";
-  obj.image = obj.pic_url || obj.image || "";
-  obj.images = obj.images || (obj.pic_url ? [obj.pic_url] : []);
+  // FIX: Dono pic app ko bhejo, pehli pic_url se, dusri pic_url2 se
+  const pics = [obj.pic_url, obj.pic_url2].filter(u => u && String(u).startsWith('http'));
+  obj.image = pics[0] || obj.pic_url || obj.image || "";
+  obj.images = pics.length ? pics : (obj.pic_url ? [obj.pic_url] : []);
   const cityVal = obj.city || obj.city_name || "";
   if (cityVal) {
     obj.city = cityVal;
@@ -156,6 +145,9 @@ const fixProductForShow = (p) => {
   obj.desc = descVal;
   obj._id = obj.id;
   obj.createdAt = obj.created_at;
+  obj.likesCount = Number(obj.likes_count) || 0;
+  obj.likes = obj.likesCount;
+  obj.likedBy = Array.isArray(obj.liked_by) ? obj.liked_by : [];
   return obj;
 };
 
@@ -193,13 +185,10 @@ exports.addProduct = async (req, res) => {
   try {
     const { name, price, stock, category, image, images, phone, ownerPhone, contactNumber, contactPhone, city, cityName, shopCity, productNumber, productNo, number, description, desc } = req.body;
     const cc = getCountryCodeFromReq(req);
-    // ===== FIX - Login wala Phone hi Owner hai, Contact wala nahi =====
-    // Pehle contactNumber ko bhi Owner samajh lete the, is liye Product ghalat ID me chala jata tha
     const loggedInPhone = normalizePhone(ownerPhone || phone, cc);
     if (!name || !price || !loggedInPhone) return res.status(400).json({ message: "Name, Price aur Login phone zaroori hai" });
     const finalCity = cleanCity(city || cityName || shopCity || "");
     console.log('📍 Product Add - City:', finalCity);
-    // ===== FIX - Count Aakhri 10 digit se gino, sirf phone Field se nahi =====
     const { data: existingProducts } = await supabase.from('products').select('phone,owner_phone,product_number').limit(500);
     const myProducts = (existingProducts || []).filter(p => isSamePhone(p.phone, loggedInPhone) || isSamePhone(p.owner_phone, loggedInPhone));
     const count = myProducts.length;
@@ -216,24 +205,24 @@ exports.addProduct = async (req, res) => {
     }
     const finalDesc = String(description || desc || "").trim();
     let allRawImages = [];
-    if (image) allRawImages.push(image);
-    if (Array.isArray(images)) allRawImages.push(...images);
-    allRawImages = [...new Set(allRawImages.filter(Boolean))];
+    if (Array.isArray(images) && images.length) allRawImages.push(...images);
+    else if (image) allRawImages.push(image);
+    allRawImages = [...new Set(allRawImages.filter(Boolean))].slice(0, 2);
     console.log('📸 Product Pics - Total Unique:', allRawImages.length);
     let finalImages = [];
     for (const img of allRawImages) {
       if (img && img.startsWith('data:image')) {
-        console.log('📸 Product Pic Supabase Storage par ja rahi hai... 1 dafa');
         finalImages.push(await uploadBase64ToSupabase(img, 'products'));
       } else if (img) {
         finalImages.push(img);
       }
     }
-    let finalPicUrl = finalImages[0] || "";
     const normContact = contactNumber || contactPhone ? normalizePhone(contactNumber || contactPhone, cc) : "";
     const { data: product, error } = await supabase.from('products').insert([{
       name, price, stock: stock || 0, category: category || '',
-      pic_url: finalPicUrl,
+      // FIX: Pehli pic pic_url me, dusri pic pic_url2 me
+      pic_url: finalImages[0] || "",
+      pic_url2: finalImages[1] || "",
       phone: loggedInPhone,
       owner_phone: loggedInPhone,
       contact_number: normContact,
@@ -260,7 +249,8 @@ exports.getAllProducts = async (req, res) => {
     console.log('📍 getAllProducts - City Filter:', city || 'KOI FILTER NAHI - SAARE BHEJ RAHE HAIN');
     let query = supabase
       .from('products')
-      .select('id,name,price,stock,category,pic_url,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status')
+      // FIX: pic_url2 bhi mangwao, warna dusri pic app tak jayegi hi nahi
+      .select('id,name,price,stock,category,pic_url,pic_url2,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by')
       .order('created_at', { ascending: false })
       .limit(200);
     if (city) {
@@ -275,18 +265,15 @@ exports.getAllProducts = async (req, res) => {
   }
 };
 
-// ===== FINAL FIX - Shop wala - Pure World + phone + owner_phone dono =====
 exports.getShopProducts = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
     const { phone } = req.query;
     if (!phone) return res.json([]);
     const normPhone = normalizePhone(phone, cc);
-    // ===== FIX - Pehle .or() me + wala Variant bhejta tha, Supabase fail ho jata tha =====
-    // Ab saare Product utha kar JS me Aakhri 10 digit se match karenge - Koi bhi Country ho
     const { data, error } = await supabase
       .from('products')
-      .select('id,name,price,stock,category,pic_url,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status')
+      .select('id,name,price,stock,category,pic_url,pic_url2,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by')
       .order('created_at', { ascending: false })
       .limit(500);
     if (error) throw new Error(error.message);
@@ -297,7 +284,6 @@ exports.getShopProducts = async (req, res) => {
   }
 };
 
-// ===== FINAL FIX - Dashboard - Ab sirf phone nahi, owner_phone bhi dekhe ga =====
 exports.getShopDashboard = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
@@ -346,23 +332,27 @@ exports.updateProduct = async (req, res) => {
     if (body.description !== undefined || body.desc !== undefined) {
       body.description = String(body.description || body.desc || "").trim();
     }
-    if (body.image && body.image.startsWith('data:image')) {
-      try {
-        const { data: old } = await supabase.from('products').select('pic_url').eq('id', req.params.id).maybeSingle();
-        if (old?.pic_url) await deletePicFromStorage(old.pic_url);
-      } catch (e) {}
-      body.pic_url = await uploadBase64ToSupabase(body.image, 'products');
-    }
-    if (body.pic_url && body.pic_url.startsWith('data:image')) {
-      try {
-        const { data: old } = await supabase.from('products').select('pic_url').eq('id', req.params.id).maybeSingle();
-        if (old?.pic_url) await deletePicFromStorage(old.pic_url);
-      } catch (e) {}
-      body.pic_url = await uploadBase64ToSupabase(body.pic_url, 'products');
+    // FIX: Edit me bhi dono pic save karo
+    let editImages = [];
+    if (Array.isArray(body.images) && body.images.length) editImages = body.images;
+    else if (body.image) editImages = [body.image];
+    editImages = [...new Set(editImages.filter(Boolean))].slice(0, 2);
+    if (editImages.length) {
+      const finalEdit = [];
+      for (const img of editImages) {
+        if (img && img.startsWith('data:image')) {
+          finalEdit.push(await uploadBase64ToSupabase(img, 'products'));
+        } else {
+          finalEdit.push(img);
+        }
+      }
+      body.pic_url = finalEdit[0] || "";
+      body.pic_url2 = finalEdit[1] || "";
     }
     delete body._id; delete body.productNumber; delete body.productNo; delete body.number;
     delete body.cityName; delete body.shopCity; delete body.ownerPhone; delete body.contactNumber; delete body.contactPhone;
-    delete body.image; delete body.images; delete body.desc; delete body.createdAt;
+    delete body.image; delete body.images; delete body.photo; delete body.desc; delete body.createdAt;
+    delete body.rentType;
     const { data: product, error } = await supabase.from('products').update(body).eq('id', req.params.id).select().single();
     if (error) throw new Error(error.message);
     if (!product) return res.status(404).json({ message: "Product nahi mila" });
@@ -376,13 +366,9 @@ exports.deleteProduct = async (req, res) => {
   try {
     const { data: product } = await supabase.from('products').select('*').eq('id', req.params.id).maybeSingle();
     if (!product) return res.status(404).json({ message: "Product nahi mila" });
-    const picUrl = product.pic_url || product.image || product.photo || "";
-    if (picUrl) await deletePicFromStorage(picUrl);
-    if (Array.isArray(product.images)) {
-      for (const img of product.images) {
-        if (img && img !== picUrl) await deletePicFromStorage(img);
-      }
-    }
+    // FIX: Dono pic Storage se delete karo
+    if (product.pic_url) await deletePicFromStorage(product.pic_url);
+    if (product.pic_url2) await deletePicFromStorage(product.pic_url2);
     await supabase.from('products').delete().eq('id', req.params.id);
     res.json({ message: "Product delete ho gaya" });
   } catch (e) {
@@ -537,5 +523,43 @@ exports.getAdminStars = async (req, res) => {
     return res.json({ success: true, stars: user.admin_stars || 0, adminStars: user.admin_stars || 0, phone: user.phone });
   } catch (e) {
     return res.status(500).json({ success: false, message: e.message });
+  }
+};
+
+exports.toggleProductLike = async (req, res) => {
+  try {
+    const phone = String(req.body.phone || req.body.userPhone || '').replace(/\D/g, '');
+    if (!phone) return res.status(400).json({ success: false, message: 'Phone nahi mila' });
+    const me = getLast10(phone);
+
+    const { data: product, error } = await supabase
+      .from('products')
+      .select('id, liked_by, likes_count')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!product) return res.status(404).json({ success: false, message: 'Product nahi mila' });
+
+    let likedBy = Array.isArray(product.liked_by) ? product.liked_by : [];
+    let liked;
+    if (likedBy.includes(me)) {
+      likedBy = likedBy.filter(p => p !== me);
+      liked = false;
+    } else {
+      likedBy.push(me);
+      liked = true;
+    }
+
+    const { data, error: updateError } = await supabase
+      .from('products')
+      .update({ liked_by: likedBy, likes_count: likedBy.length })
+      .eq('id', req.params.id)
+      .select()
+      .single();
+    if (updateError) throw new Error(updateError.message);
+
+    res.json({ success: true, liked, likesCount: likedBy.length, likes: likedBy.length, product: fixProductForShow(data) });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
   }
 };

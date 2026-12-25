@@ -12,6 +12,9 @@ router.get("/products", c.getAllProducts);
 router.put("/product/update/:id", c.updateProduct);
 router.delete("/product/delete/:id", c.deleteProduct);
 
+// ===== NEW - PRODUCT LIKE / DIL WALA BUTTON =====
+router.post("/product/like/:id", c.toggleProductLike);
+
 // ===== SHOP WALE ROUTES - HAMESHA /product/:id SE PEHLE RAKHO =====
 // Agar ye neeche honge to Express /shop/my-products ko /product/:id samajh lega
 // aur Shop ko product nahi milenge, phir dobara getAllProducts chalega aur slow hoga
