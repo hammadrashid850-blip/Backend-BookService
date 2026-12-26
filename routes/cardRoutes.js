@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const supabase = require('../config/supabase'); // Database - Supabase par hi rahega
-const { uploadBase64ToR2: uploadBase64ToSupabase, deleteFromR2 } = require('../config/r2Storage'); // Pics - R2 par
+const supabase = require('../config/supabase');
+const { uploadBase64ToR2: uploadBase64ToSupabase, deleteFromR2 } = require('../config/r2Storage');
 
 const MAX_WORKER_CARDS = parseInt(process.env.MAX_WORKER_CARDS) || 3;
 
@@ -18,10 +18,8 @@ const phoneVariants = (phone) => {
 
 const cleanCity = (c) => (typeof c === 'string' ? c.trim() : '');
 
-// Card ko Frontend wale format me badalna - taake App ko fark na lage
 function formatCard(row) {
   if (!row) return row;
-  // ===== FIX - Online / Offline - Backend se App tak isOnline jayega =====
   const online = row.is_online ?? row.isOnline ?? row.online ?? true;
   const isOnline = !(online === false || online === 'false' || online === 0 || online === '0');
   return {
@@ -42,7 +40,33 @@ function formatCard(row) {
     isOnline: isOnline,
     is_online: isOnline,
     online: isOnline,
+    views: Number(row.views || 0),
+    ratingAvg: Number(row.ratingAvg || 0),
+    ratingCount: Number(row.ratingCount || 0),
   };
+}
+
+async function attachRatings(cards) {
+  try {
+    const { data: ratings } = await supabase.from('worker_card_ratings').select('card_id, rating');
+    const map = {};
+    (ratings || []).forEach(r => {
+      const id = String(r.card_id);
+      if (!map[id]) map[id] = { total: 0, count: 0 };
+      map[id].total += Number(r.rating || 0);
+      map[id].count += 1;
+    });
+    return cards.map(c => {
+      const m = map[String(c.id)];
+      return {
+        ...c,
+        ratingAvg: m ? Number((m.total / m.count).toFixed(1)) : 0,
+        ratingCount: m ? m.count : 0,
+      };
+    });
+  } catch (e) {
+    return cards;
+  }
 }
 
 async function saveCardHandler(req, res) {
@@ -57,7 +81,6 @@ async function saveCardHandler(req, res) {
 
     const variants = phoneVariants(ownerPhone);
 
-    // Count - Supabase Database se
     const { count, error: countError } = await supabase
       .from('worker_cards')
       .select('*', { count: 'exact', head: true })
@@ -65,21 +88,24 @@ async function saveCardHandler(req, res) {
 
     if (countError) return res.status(500).json({ success: false, message: countError.message });
 
-    console.log('📍 Card Add:', count, '/', MAX_WORKER_CARDS, 'Photo:', req.body.photo ? 'HAI' : 'NAHI', '| Owner:', ownerPhone, '| Card Phone Jaisa Aaya Waisa Save:', cardPhone);
-
     if (count >= MAX_WORKER_CARDS) {
       return res.status(400).json({ success: false, message: `Limit Khatam! Ek Phone par sirf ${MAX_WORKER_CARDS} Card add kar sakte ho. Naya add karne ke liye pehle purana delete karo.` });
     }
 
-    // Pic - Agar base64 hai to pehle R2 par daalo, Link lo
     let finalPhoto = req.body.photo || req.body.photoUrl || req.body.profilePic || req.body.image || '';
+    // FIX: Photo R2 par upload fail ho to card phir bhi save hoga, rukega nahi
     if (finalPhoto && finalPhoto.startsWith('data:image')) {
-      console.log('📸 Card Pic R2 par ja rahi hai...');
-      finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
-      console.log('✅ Card Pic ka Link mil gaya:', finalPhoto);
+      try {
+        finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
+      } catch (e) {
+        console.log('Card photo R2 upload fail, card dummy photo ke saath save hoga:', e.message);
+        finalPhoto = 'https://i.pravatar.cc/100?img=22';
+      }
+    }
+    if (finalPhoto && !finalPhoto.startsWith('http')) {
+      finalPhoto = 'https://i.pravatar.cc/100?img=22';
     }
 
-    // Data - Supabase Database me save karo
     const { data: newCard, error } = await supabase
       .from('worker_cards')
       .insert([{
@@ -88,8 +114,7 @@ async function saveCardHandler(req, res) {
         name: req.body.name || '',
         category: req.body.category || '',
         city: req.body.city || req.body.cityName || req.body.shopCity || 'Karachi',
-        pic_url: finalPhoto, // Yahan sirf Link jayega, base64 nahi
-        // ===== FIX - Naya Card bante hi Online hoga - Taake Customer ko dikhe =====
+        pic_url: finalPhoto,
         is_online: req.body.isOnline ?? req.body.is_online ?? req.body.online ?? true,
       }])
       .select()
@@ -97,18 +122,13 @@ async function saveCardHandler(req, res) {
 
     if (error) return res.status(500).json({ success: false, message: error.message });
 
-    const formatted = formatCard(newCard);
-    console.log('✅ Card Save Ho Gaya - Phone:', formatted.phone, '| Owner:', formatted.ownerPhone);
-    res.json({ success: true, message: `Card Add Ho Gaya ${count + 1}/${MAX_WORKER_CARDS}`, card: formatted });
+    res.json({ success: true, message: `Card Add Ho Gaya ${count + 1}/${MAX_WORKER_CARDS}`, card: formatCard(newCard) });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 }
 
 router.post('/', saveCardHandler);
 router.post('/save-card', saveCardHandler);
 
-// ===== FIX - Online / Offline Route - WorkerHomeScreen isi ko call karta hai =====
-// POST /worker/online-status - Body: { ownerPhone, isOnline }
-// Worker Online karega to uske saare Cards Online, Offline karega to saare Offline
 router.post('/online-status', async (req, res) => {
   try {
     const ownerPhone = normalizePhone(req.body.ownerPhone || req.body.phone || "");
@@ -116,7 +136,6 @@ router.post('/online-status', async (req, res) => {
 
     const raw = req.body.isOnline ?? req.body.is_online ?? req.body.online;
     const isOnline = !(raw === false || raw === 'false' || raw === 0 || raw === '0');
-
     const variants = phoneVariants(ownerPhone);
 
     const { data, error } = await supabase
@@ -127,7 +146,6 @@ router.post('/online-status', async (req, res) => {
 
     if (error) return res.status(500).json({ success: false, message: error.message });
 
-    console.log(isOnline ? '🟢 Worker ONLINE:' : '🔴 Worker OFFLINE:', ownerPhone, '| Cards Updated:', (data || []).length);
     res.json({ success: true, message: isOnline ? 'Online ho gaye - Card Customer ko show ho raha hai' : 'Offline ho gaye - Card Customer ko chhupa diya', isOnline, cards: (data || []).map(formatCard) });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
@@ -143,11 +161,8 @@ router.get('/list', async (req, res) => {
     if (error) return res.status(500).json({ success: false, message: error.message });
 
     let cards = (data || []).map(formatCard);
-
-    // ===== FIX - Customer wali List - Sirf Online wale Card dikhao - Offline wala chhupa do =====
     cards = cards.filter(c => c.isOnline === true);
 
-    // City Filter - Pehle jaisa hi, City khaali wale bhi dikhenge
     if (city) {
       const lowerCity = city.toLowerCase();
       cards = cards.filter(c => {
@@ -157,7 +172,58 @@ router.get('/list', async (req, res) => {
       });
     }
 
+    cards = await attachRatings(cards);
+
     res.json({ success: true, cards, workers: cards });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+router.post('/:id/view', async (req, res) => {
+  try {
+    const { data: card, error } = await supabase
+      .from('worker_cards')
+      .select('id, views')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (error) return res.status(500).json({ success: false, message: error.message });
+    if (!card) return res.status(404).json({ success: false, message: 'Card nahi mila' });
+
+    const newViews = Number(card.views || 0) + 1;
+    const { error: upError } = await supabase
+      .from('worker_cards')
+      .update({ views: newViews })
+      .eq('id', req.params.id);
+    if (upError) return res.status(500).json({ success: false, message: upError.message });
+
+    res.json({ success: true, views: newViews });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+router.post('/:id/rating', async (req, res) => {
+  try {
+    const phone = normalizePhone(req.body.phone || '');
+    const rating = Number(req.body.rating);
+    if (!phone) return res.status(400).json({ success: false, message: 'Pehle login karo, phir rating do' });
+    if (!rating || rating < 1 || rating > 5) return res.status(400).json({ success: false, message: 'Rating 1 se 5 tak do' });
+
+    const { error } = await supabase
+      .from('worker_card_ratings')
+      .upsert(
+        [{ card_id: String(req.params.id), phone, rating }],
+        { onConflict: 'card_id,phone' }
+      );
+    if (error) return res.status(500).json({ success: false, message: error.message });
+
+    const { data: all } = await supabase
+      .from('worker_card_ratings')
+      .select('rating')
+      .eq('card_id', String(req.params.id));
+
+    const count = (all || []).length;
+    const total = (all || []).reduce((sum, r) => sum + Number(r.rating || 0), 0);
+    const ratingAvg = count ? Number((total / count).toFixed(1)) : 0;
+
+    res.json({ success: true, message: 'Rating save ho gayi', ratingAvg, ratingCount: count });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
@@ -173,7 +239,8 @@ router.delete('/:id', async (req, res) => {
     if (error) return res.status(500).json({ success: false, message: error.message });
     if (!deleted) return res.status(404).json({ success: false, message: 'Card nahi mila' });
 
-    // Card ki Pic bhi R2 se delete kar do
+    try { await supabase.from('worker_card_ratings').delete().eq('card_id', String(req.params.id)); } catch (e) {}
+
     if (deleted.pic_url) {
       try { await deleteFromR2(deleted.pic_url); } catch (e) {}
     }
@@ -200,9 +267,8 @@ router.get('/:ownerPhone', async (req, res) => {
 
     if (error) return res.status(500).json({ success: false, message: error.message });
 
-    // ===== FIX - Worker ko apne SAAB Card dikhenge - Offline wala bhi - Taake usko pata chale =====
-    // Is liye yahan Online wala filter NAHI lagaya - Sirf /list me lagaya hai
     let cards = (data || []).map(formatCard);
+    cards = await attachRatings(cards);
 
     if (city) {
       const lowerCity = city.toLowerCase();

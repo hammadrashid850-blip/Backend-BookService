@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const supabase = require('../config/supabase'); // Database - Supabase par hi rahega
-const { uploadBase64ToR2: uploadBase64ToSupabase } = require('../config/r2Storage'); // Pics - R2 par
+const supabase = require('../config/supabase');
+const { uploadBase64ToR2: uploadBase64ToSupabase } = require('../config/r2Storage');
 
 const MAX_WORKER_CARDS = parseInt(process.env.MAX_WORKER_CARDS) || 3;
 
@@ -21,10 +21,25 @@ const phoneVariants = (phone) => {
   return [...new Set(list)];
 };
 
-// Card ko Frontend wale format me badalna - taake App ko fark na lage
+// FIX: Photo R2 par upload fail ho to dummy photo lag jayegi, kaam rukega nahi
+async function safeUploadPhoto(photo, folder) {
+  let finalPhoto = photo || '';
+  if (finalPhoto && finalPhoto.startsWith('data:image')) {
+    try {
+      finalPhoto = await uploadBase64ToSupabase(finalPhoto, folder);
+    } catch (e) {
+      console.log('Photo R2 upload fail, dummy photo lagegi:', e.message);
+      finalPhoto = 'https://i.pravatar.cc/100?img=22';
+    }
+  }
+  if (finalPhoto && !finalPhoto.startsWith('http')) {
+    finalPhoto = 'https://i.pravatar.cc/100?img=22';
+  }
+  return finalPhoto;
+}
+
 function formatCard(row) {
   if (!row) return row;
-  // ===== FIX - Online / Offline - App tak isOnline jayega =====
   const online = row.is_online ?? row.isOnline ?? row.online ?? true;
   const isOnline = !(online === false || online === 'false' || online === 0 || online === '0');
   return {
@@ -50,18 +65,40 @@ function formatCard(row) {
     isOnline: isOnline,
     is_online: isOnline,
     online: isOnline,
+    views: Number(row.views || 0),
+    ratingAvg: Number(row.ratingAvg || 0),
+    ratingCount: Number(row.ratingCount || 0),
   };
 }
 
-// Worker Profile Save - Supabase users Table me
+async function attachRatings(cards) {
+  try {
+    const { data: ratings } = await supabase.from('worker_card_ratings').select('card_id, rating');
+    const map = {};
+    (ratings || []).forEach(r => {
+      const id = String(r.card_id);
+      if (!map[id]) map[id] = { total: 0, count: 0 };
+      map[id].total += Number(r.rating || 0);
+      map[id].count += 1;
+    });
+    return cards.map(c => {
+      const m = map[String(c.id)];
+      return {
+        ...c,
+        ratingAvg: m ? Number((m.total / m.count).toFixed(1)) : 0,
+        ratingCount: m ? m.count : 0,
+      };
+    });
+  } catch (e) {
+    return cards;
+  }
+}
+
 router.post('/save-profile', async (req, res) => {
   try {
     const { phone, name, profilePic, category } = req.body;
     if (!phone) return res.json({ success: false, message: 'Phone chahiye' });
-    let finalPic = profilePic || '';
-    if (finalPic && finalPic.startsWith('data:image')) {
-      finalPic = await uploadBase64ToSupabase(finalPic, 'profile');
-    }
+    let finalPic = await safeUploadPhoto(profilePic || '', 'profile');
     const { data: existing } = await supabase
       .from('users')
       .select('*')
@@ -102,7 +139,6 @@ router.post('/save-profile', async (req, res) => {
   }
 });
 
-// Card Save - Supabase worker_cards Table me
 router.post('/save-card', async (req, res) => {
   try {
     const { ownerPhone, phone, name, profilePic, photo, category, city, cityName, shopCity, location, country } = req.body;
@@ -117,7 +153,6 @@ router.post('/save-card', async (req, res) => {
       .select('*', { count: 'exact', head: true })
       .in('owner_phone', variants);
     if (countError) return res.status(500).json({ success: false, message: countError.message });
-    console.log(' Save Card - Is Phone pe pehle se:', count, '/', MAX_WORKER_CARDS);
     if (count >= MAX_WORKER_CARDS) {
       return res.status(400).json({
         success: false,
@@ -125,12 +160,8 @@ router.post('/save-card', async (req, res) => {
       });
     }
     const finalCity = (city || cityName || shopCity || location || '').toString().trim();
-    console.log('💾 Card Save - City:', finalCity || 'KOI CITY NAHI AAYI');
-    let finalPhoto = photo || profilePic || '';
-    if (finalPhoto && finalPhoto.startsWith('data:image')) {
-      console.log('📸 Worker Card Pic R2 par ja rahi hai...');
-      finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
-    }
+    // FIX: Photo fail ho to bhi card save hoga
+    let finalPhoto = await safeUploadPhoto(photo || profilePic || '', 'cards');
     const { data: card, error } = await supabase
       .from('worker_cards')
       .insert([{
@@ -141,7 +172,6 @@ router.post('/save-card', async (req, res) => {
         pic_url: finalPhoto,
         city: finalCity || 'Karachi',
         country: country || '',
-        // ===== FIX - Naya Card bante hi Online hoga - Taake Customer ko dikhe =====
         is_online: true,
       }])
       .select()
@@ -154,8 +184,6 @@ router.post('/save-card', async (req, res) => {
   }
 });
 
-// ===== FIX - Online / Offline Route - WorkerHomeScreen isi ko call karta hai =====
-// POST /api/worker/online-status - Body: { ownerPhone, isOnline }
 router.post('/online-status', async (req, res) => {
   try {
     const ownerPhone = typeof (req.body.ownerPhone || req.body.phone || "") === 'string' ? (req.body.ownerPhone || req.body.phone || "").replace(/\D/g, '') : "";
@@ -169,23 +197,19 @@ router.post('/online-status', async (req, res) => {
       .in('owner_phone', variants)
       .select();
     if (error) return res.status(500).json({ success: false, message: error.message });
-    console.log(isOnline ? '🟢 Worker ONLINE:' : '🔴 Worker OFFLINE:', ownerPhone, '| Cards:', (data || []).length);
     res.json({ success: true, message: isOnline ? 'Online ho gaye - Card Customer ko show ho raha hai' : 'Offline ho gaye - Card Customer ko chhupa diya', isOnline, cards: (data || []).map(formatCard) });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
-// List - Supabase se
 router.get('/list', async (req, res) => {
   try {
     const city = (req.query.city || '').toString().trim();
-    console.log('📍 Customer Card List - City Filter:', city || 'KOI FILTER NAHI');
     const { data, error } = await supabase
       .from('worker_cards')
       .select('*')
       .order('created_at', { ascending: false });
     if (error) throw new Error(error.message);
     let workers = (data || []).map(formatCard);
-    // ===== FIX - Customer wali List - Sirf Online wale Card dikhao - Offline wala chhupa do =====
     workers = workers.filter(w => w.isOnline === true);
     if (city) {
       const lowerCity = city.toLowerCase();
@@ -194,11 +218,60 @@ router.get('/list', async (req, res) => {
         return c1 === lowerCity || !c1 || c1 === '';
       });
     }
-    console.log('📍 Customer ko Cards mile:', workers.length);
+    workers = await attachRatings(workers);
     res.json({ success: true, workers, cards: workers });
   } catch (e) {
     res.json({ success: false, message: e.message });
   }
+});
+
+router.post('/:id/view', async (req, res) => {
+  try {
+    const { data: card, error } = await supabase
+      .from('worker_cards')
+      .select('id, views')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (error) return res.status(500).json({ success: false, message: error.message });
+    if (!card) return res.status(404).json({ success: false, message: 'Card nahi mila' });
+
+    const newViews = Number(card.views || 0) + 1;
+    const { error: upError } = await supabase
+      .from('worker_cards')
+      .update({ views: newViews })
+      .eq('id', req.params.id);
+    if (upError) return res.status(500).json({ success: false, message: upError.message });
+
+    res.json({ success: true, views: newViews });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
+});
+
+router.post('/:id/rating', async (req, res) => {
+  try {
+    const phone = typeof req.body.phone === 'string' ? req.body.phone.replace(/\D/g, '') : '';
+    const rating = Number(req.body.rating);
+    if (!phone) return res.status(400).json({ success: false, message: 'Pehle login karo, phir rating do' });
+    if (!rating || rating < 1 || rating > 5) return res.status(400).json({ success: false, message: 'Rating 1 se 5 tak do' });
+
+    const { error } = await supabase
+      .from('worker_card_ratings')
+      .upsert(
+        [{ card_id: String(req.params.id), phone, rating }],
+        { onConflict: 'card_id,phone' }
+      );
+    if (error) return res.status(500).json({ success: false, message: error.message });
+
+    const { data: all } = await supabase
+      .from('worker_card_ratings')
+      .select('rating')
+      .eq('card_id', String(req.params.id));
+
+    const count = (all || []).length;
+    const total = (all || []).reduce((sum, r) => sum + Number(r.rating || 0), 0);
+    const ratingAvg = count ? Number((total / count).toFixed(1)) : 0;
+
+    res.json({ success: true, message: 'Rating save ho gayi', ratingAvg, ratingCount: count });
+  } catch (e) { res.status(500).json({ success: false, message: e.message }); }
 });
 
 module.exports = router;
