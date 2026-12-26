@@ -94,6 +94,19 @@ async function attachRatings(cards) {
   }
 }
 
+// ===== NAYI LOGIC - Zyada Rating + Zyada Views wala Card sab se Upar =====
+// Score = Rating x 1000 + Rating dene wale log x 50 + Views
+// Maslan 5.0 rating wala hamesha 4.0 wale se upar hoga
+// Rating barabar ho to zyada views wala upar hoga
+function sortByRatingViews(cards) {
+  return [...cards].sort((a, b) => {
+    const scoreA = (Number(a.ratingAvg || 0) * 1000) + (Number(a.ratingCount || 0) * 50) + Number(a.views || 0);
+    const scoreB = (Number(b.ratingAvg || 0) * 1000) + (Number(b.ratingCount || 0) * 50) + Number(b.views || 0);
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+  });
+}
+
 router.post('/save-profile', async (req, res) => {
   try {
     const { phone, name, profilePic, category } = req.body;
@@ -219,6 +232,8 @@ router.get('/list', async (req, res) => {
       });
     }
     workers = await attachRatings(workers);
+    // ===== NAYI LOGIC - Rating + Views zyada wala card sab se upar =====
+    workers = sortByRatingViews(workers);
     res.json({ success: true, workers, cards: workers });
   } catch (e) {
     res.json({ success: false, message: e.message });

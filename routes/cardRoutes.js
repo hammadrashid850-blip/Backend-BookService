@@ -69,6 +69,17 @@ async function attachRatings(cards) {
   }
 }
 
+// ===== NAYI LOGIC - Zyada Rating + Zyada Views wala Card sab se Upar =====
+// Score = Rating x 1000 + Rating dene wale log x 50 + Views
+function sortByRatingViews(cards) {
+  return [...cards].sort((a, b) => {
+    const scoreA = (Number(a.ratingAvg || 0) * 1000) + (Number(a.ratingCount || 0) * 50) + Number(a.views || 0);
+    const scoreB = (Number(b.ratingAvg || 0) * 1000) + (Number(b.ratingCount || 0) * 50) + Number(b.views || 0);
+    if (scoreB !== scoreA) return scoreB - scoreA;
+    return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+  });
+}
+
 async function saveCardHandler(req, res) {
   try {
     const ownerPhoneRaw = req.body.ownerPhone || "";
@@ -93,7 +104,6 @@ async function saveCardHandler(req, res) {
     }
 
     let finalPhoto = req.body.photo || req.body.photoUrl || req.body.profilePic || req.body.image || '';
-    // FIX: Photo R2 par upload fail ho to card phir bhi save hoga, rukega nahi
     if (finalPhoto && finalPhoto.startsWith('data:image')) {
       try {
         finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
@@ -173,6 +183,8 @@ router.get('/list', async (req, res) => {
     }
 
     cards = await attachRatings(cards);
+    // ===== NAYI LOGIC - Rating + Views zyada wala card sab se upar =====
+    cards = sortByRatingViews(cards);
 
     res.json({ success: true, cards, workers: cards });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
