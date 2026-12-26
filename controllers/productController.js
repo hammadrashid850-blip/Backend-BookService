@@ -124,8 +124,7 @@ const fixProductForShow = (p) => {
   obj.showPhone = displayNumber;
   obj.phone = obj.phone || obj.owner_phone || "";
   obj.ownerPhone = obj.owner_phone || obj.phone || "";
-  // FIX: Dono pic app ko bhejo, pehli pic_url se, dusri pic_url2 se
-  const pics = [obj.pic_url, obj.pic_url2].filter(u => u && String(u).startsWith('http'));
+  const pics = [obj.pic_url, obj.pic_url2, obj.pic_url3, obj.pic_url4].filter(u => u && String(u).startsWith('http'));
   obj.image = pics[0] || obj.pic_url || obj.image || "";
   obj.images = pics.length ? pics : (obj.pic_url ? [obj.pic_url] : []);
   const cityVal = obj.city || obj.city_name || "";
@@ -143,6 +142,13 @@ const fixProductForShow = (p) => {
   const descVal = String(obj.description || obj.desc || "").trim();
   obj.description = descVal;
   obj.desc = descVal;
+  // FIX: Bike/Car aur Rent/Car ki maloomat app ko bhejo
+  obj.saleType = obj.sale_type || "";
+  obj.model = obj.model || "";
+  obj.year = obj.year || "";
+  obj.rentType = obj.rent_type || "";
+  obj.pricePerDay = obj.price_per_day || "";
+  obj.pricePerHour = obj.price_per_hour || "";
   obj._id = obj.id;
   obj.createdAt = obj.created_at;
   obj.likesCount = Number(obj.likes_count) || 0;
@@ -183,7 +189,8 @@ exports.getCurrentUser = async (req, res) => {
 
 exports.addProduct = async (req, res) => {
   try {
-    const { name, price, stock, category, image, images, phone, ownerPhone, contactNumber, contactPhone, city, cityName, shopCity, productNumber, productNo, number, description, desc } = req.body;
+    // FIX: Nayi maloomat bhi lo
+    const { name, price, stock, category, image, images, phone, ownerPhone, contactNumber, contactPhone, city, cityName, shopCity, productNumber, productNo, number, description, desc, saleType, model, year, rentType, pricePerDay, pricePerHour } = req.body;
     const cc = getCountryCodeFromReq(req);
     const loggedInPhone = normalizePhone(ownerPhone || phone, cc);
     if (!name || !price || !loggedInPhone) return res.status(400).json({ message: "Name, Price aur Login phone zaroori hai" });
@@ -207,7 +214,7 @@ exports.addProduct = async (req, res) => {
     let allRawImages = [];
     if (Array.isArray(images) && images.length) allRawImages.push(...images);
     else if (image) allRawImages.push(image);
-    allRawImages = [...new Set(allRawImages.filter(Boolean))].slice(0, 2);
+    allRawImages = [...new Set(allRawImages.filter(Boolean))].slice(0, 4);
     console.log('📸 Product Pics - Total Unique:', allRawImages.length);
     let finalImages = [];
     for (const img of allRawImages) {
@@ -220,9 +227,10 @@ exports.addProduct = async (req, res) => {
     const normContact = contactNumber || contactPhone ? normalizePhone(contactNumber || contactPhone, cc) : "";
     const { data: product, error } = await supabase.from('products').insert([{
       name, price, stock: stock || 0, category: category || '',
-      // FIX: Pehli pic pic_url me, dusri pic pic_url2 me
       pic_url: finalImages[0] || "",
       pic_url2: finalImages[1] || "",
+      pic_url3: finalImages[2] || "",
+      pic_url4: finalImages[3] || "",
       phone: loggedInPhone,
       owner_phone: loggedInPhone,
       contact_number: normContact,
@@ -231,6 +239,13 @@ exports.addProduct = async (req, res) => {
       city_name: finalCity,
       product_number: finalNumber,
       description: finalDesc,
+      // FIX: Nayi maloomat save karo
+      sale_type: saleType || "",
+      model: model || "",
+      year: year ? String(year) : "",
+      rent_type: rentType || "",
+      price_per_day: pricePerDay ? String(pricePerDay) : "",
+      price_per_hour: pricePerHour ? String(pricePerHour) : "",
     }]).select().single();
     if (error) throw new Error(error.message);
     try {
@@ -249,8 +264,8 @@ exports.getAllProducts = async (req, res) => {
     console.log('📍 getAllProducts - City Filter:', city || 'KOI FILTER NAHI - SAARE BHEJ RAHE HAIN');
     let query = supabase
       .from('products')
-      // FIX: pic_url2 bhi mangwao, warna dusri pic app tak jayegi hi nahi
-      .select('id,name,price,stock,category,pic_url,pic_url2,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by')
+      // FIX: Nayi maloomat bhi mangwao
+      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
       .order('created_at', { ascending: false })
       .limit(200);
     if (city) {
@@ -273,7 +288,7 @@ exports.getShopProducts = async (req, res) => {
     const normPhone = normalizePhone(phone, cc);
     const { data, error } = await supabase
       .from('products')
-      .select('id,name,price,stock,category,pic_url,pic_url2,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by')
+      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
       .order('created_at', { ascending: false })
       .limit(500);
     if (error) throw new Error(error.message);
@@ -332,11 +347,17 @@ exports.updateProduct = async (req, res) => {
     if (body.description !== undefined || body.desc !== undefined) {
       body.description = String(body.description || body.desc || "").trim();
     }
-    // FIX: Edit me bhi dono pic save karo
+    // FIX: Edit me nayi maloomat bhi save karo
+    if (body.saleType !== undefined) body.sale_type = body.saleType || "";
+    if (body.model !== undefined) body.model = body.model || "";
+    if (body.year !== undefined) body.year = body.year ? String(body.year) : "";
+    if (body.rentType !== undefined) body.rent_type = body.rentType || "";
+    if (body.pricePerDay !== undefined) body.price_per_day = body.pricePerDay ? String(body.pricePerDay) : "";
+    if (body.pricePerHour !== undefined) body.price_per_hour = body.pricePerHour ? String(body.pricePerHour) : "";
     let editImages = [];
     if (Array.isArray(body.images) && body.images.length) editImages = body.images;
     else if (body.image) editImages = [body.image];
-    editImages = [...new Set(editImages.filter(Boolean))].slice(0, 2);
+    editImages = [...new Set(editImages.filter(Boolean))].slice(0, 4);
     if (editImages.length) {
       const finalEdit = [];
       for (const img of editImages) {
@@ -348,11 +369,14 @@ exports.updateProduct = async (req, res) => {
       }
       body.pic_url = finalEdit[0] || "";
       body.pic_url2 = finalEdit[1] || "";
+      body.pic_url3 = finalEdit[2] || "";
+      body.pic_url4 = finalEdit[3] || "";
     }
     delete body._id; delete body.productNumber; delete body.productNo; delete body.number;
     delete body.cityName; delete body.shopCity; delete body.ownerPhone; delete body.contactNumber; delete body.contactPhone;
     delete body.image; delete body.images; delete body.photo; delete body.desc; delete body.createdAt;
-    delete body.rentType;
+    // FIX: App wale naam hata do, database wale naam reh gaye
+    delete body.rentType; delete body.saleType; delete body.pricePerDay; delete body.pricePerHour;
     const { data: product, error } = await supabase.from('products').update(body).eq('id', req.params.id).select().single();
     if (error) throw new Error(error.message);
     if (!product) return res.status(404).json({ message: "Product nahi mila" });
@@ -366,9 +390,10 @@ exports.deleteProduct = async (req, res) => {
   try {
     const { data: product } = await supabase.from('products').select('*').eq('id', req.params.id).maybeSingle();
     if (!product) return res.status(404).json({ message: "Product nahi mila" });
-    // FIX: Dono pic Storage se delete karo
     if (product.pic_url) await deletePicFromStorage(product.pic_url);
     if (product.pic_url2) await deletePicFromStorage(product.pic_url2);
+    if (product.pic_url3) await deletePicFromStorage(product.pic_url3);
+    if (product.pic_url4) await deletePicFromStorage(product.pic_url4);
     await supabase.from('products').delete().eq('id', req.params.id);
     res.json({ message: "Product delete ho gaya" });
   } catch (e) {
