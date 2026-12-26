@@ -2,9 +2,9 @@ require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const multer = require('multer');
-const { v2: cloudinary } = require('cloudinary'); // SIRF Ads ke liye rakha hai
 const supabase = require('./config/supabase');
-const { uploadPicToSupabase, uploadBase64ToSupabase } = require('./config/supabaseStorage'); // NAYA - Baaki sab Pics ke liye
+// R2 - Sari Pics aur Videos ke liye - Naam purane wale rakhe hain taake neeche ka code na badle
+const { uploadPicToR2: uploadPicToSupabase, uploadBase64ToR2: uploadBase64ToSupabase, deleteFromR2 } = require('./config/r2Storage');
 const userRoutes = require('./routes/userRoutes');
 const workerRoutes = require('./routes/workerRoutes');
 const productRoutes = require('./routes/productRoutes');
@@ -19,13 +19,6 @@ app.get('/health', (req, res) => {
   res.status(200).json({ status: 'OK', message: 'Server is awake' });
 });
 // ================================================================================
-
-// Cloudinary - SIRF Ads (Admin Panel) ke liye, baaki Pics is par nahi jayengi
-cloudinary.config({
-  cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-  api_key: process.env.CLOUDINARY_API_KEY,
-  api_secret: process.env.CLOUDINARY_API_SECRET,
-});
 
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024 } });
 
@@ -98,7 +91,7 @@ app.post('/api/upload-photo', upload.single('photo'), async (req, res) => {
     if (!req.file) return res.status(400).json({ success: false, message: 'Photo nahi mili' });
     const fileName = `profile/${Date.now()}-${req.file.originalname}`;
     const url = await uploadPicToSupabase(req.file.buffer, fileName, req.file.mimetype);
-    console.log('📸 Profile Pic Supabase Storage par gayi - Link:', url);
+    console.log('📸 Profile Pic R2 par gayi - Link:', url);
     res.json({ success: true, photoUrl: url, url, photo: url });
   } catch (e) {
     res.status(500).json({ success: false, message: 'Photo Upload nahi hui: ' + e.message });
@@ -168,7 +161,7 @@ app.use((req, res, next) => {
   next();
 });
 
-app.get('/', (req, res) => res.send('Shop & Worker Backend Running - Supabase Storage + Cloudinary Ads'));
+app.get('/', (req, res) => res.send('Shop & Worker Backend Running - Supabase Database + R2 Pics/Videos'));
 
 app.post('/api/update-last-seen', async (req, res) => {
   try {
@@ -191,13 +184,13 @@ const collectPicsFromRow = (row) => {
   const urls = [];
   if (!row || typeof row !== 'object') return urls;
   for (const val of Object.values(row)) {
-    if (typeof val === 'string' && (val.includes('/pics/') || val.includes('supabase') || val.includes('storage/v1/object'))) {
+    if (typeof val === 'string' && (val.includes('r2.dev') || val.includes('/pics/') || val.includes('supabase') || val.includes('storage/v1/object'))) {
       const found = val.match(/https?:\/\/[^\s"',\]]+/g);
       if (found) urls.push(...found);
       else urls.push(val);
     } else if (Array.isArray(val)) {
       val.forEach(v => {
-        if (typeof v === 'string' && (v.includes('/pics/') || v.includes('supabase'))) urls.push(v);
+        if (typeof v === 'string' && (v.includes('r2.dev') || v.includes('/pics/') || v.includes('supabase'))) urls.push(v);
         else if (v && typeof v === 'object') urls.push(...collectPicsFromRow(v));
       });
     } else if (val && typeof val === 'object') {
@@ -210,24 +203,11 @@ const collectPicsFromRow = (row) => {
 const deletePicsFileByUrl = async (url) => {
   try {
     if (!url || typeof url !== 'string') return;
-    if (url.includes('pravatar') || url.includes('cloudinary')) return;
+    if (url.includes('pravatar')) return;
     console.log('🖼️ Pic Delete ki koshish:', url);
-    let path = '';
-    if (url.includes('/pics/')) {
-      path = url.split('/pics/')[1].split('?')[0];
-    } else if (url.includes('/storage/v1/object/public/')) {
-      const after = url.split('/storage/v1/object/public/')[1];
-      path = after.split('/').slice(1).join('/');
-    } else return;
-    if (!path) return;
-    const cleanPath = decodeURIComponent(path);
-    const { error } = await supabase.storage.from('pics').remove([cleanPath]);
-    if (error) {
-      const { error: error2 } = await supabase.storage.from('pics').remove([path]);
-      if (error2) console.log('Storage delete fail:', cleanPath, error2.message);
-      else console.log('🖼️ Storage se Pic Delete:', cleanPath);
-    } else console.log('🖼️ Storage se Pic Delete:', cleanPath);
-  } catch (e) { console.log('Storage delete fail:', e.message); }
+    await deleteFromR2(url);
+    console.log('🖼️ R2 se Pic Delete:', url);
+  } catch (e) { console.log('R2 delete fail:', e.message); }
 };
 
 app.delete('/api/user/admin/delete-shop', async (req, res) => {
@@ -296,8 +276,8 @@ app.delete('/api/user/admin/delete-shop', async (req, res) => {
 
     if (userIds.length) { try { await supabase.from('users').delete().in('id', userIds); } catch (e) {} }
 
-    console.log('✅ Delete mukammal - Database + Storage dono se:', phone, 'Users:', userIds.length, 'Pics:', photoUrls.length);
-    res.json({ success: true, message: 'Shop ka Sara Data Delete ho gaya - Database + Storage dono se - Jaise kabhi thi hi nahi', deletedUsers: userIds.length, deletedProducts: productIds.length, deletedCards: cardIds.length, deletedPics: photoUrls.length });
+    console.log('✅ Delete mukammal - Database + R2 dono se:', phone, 'Users:', userIds.length, 'Pics:', photoUrls.length);
+    res.json({ success: true, message: 'Shop ka Sara Data Delete ho gaya - Database + R2 dono se - Jaise kabhi thi hi nahi', deletedUsers: userIds.length, deletedProducts: productIds.length, deletedCards: cardIds.length, deletedPics: photoUrls.length });
   } catch (e) {
     console.log('Admin Delete Shop Error:', e.message);
     res.json({ success: false, message: 'Shop Delete nahi hui: ' + e.message });
@@ -352,5 +332,5 @@ module.exports = app;
 
 if (require.main === module) {
   const PORT = process.env.PORT || 5001;
-  app.listen(PORT, () => console.log(`✅ Server chal raha hai ${PORT} pe - Supabase Storage + Cloudinary Ads`));
+  app.listen(PORT, () => console.log(`✅ Server chal raha hai ${PORT} pe - Supabase Database + R2 Pics/Videos`));
 }

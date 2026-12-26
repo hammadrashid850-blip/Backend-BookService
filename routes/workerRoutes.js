@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const supabase = require('../config/supabase'); // NAYA - config Folder me hai
-const { uploadBase64ToSupabase } = require('../config/supabaseStorage'); // NAYA - Pics ke liye
+const supabase = require('../config/supabase'); // Database - Supabase par hi rahega
+const { uploadBase64ToR2: uploadBase64ToSupabase } = require('../config/r2Storage'); // Pics - R2 par
 
 const MAX_WORKER_CARDS = parseInt(process.env.MAX_WORKER_CARDS) || 3;
 
@@ -128,7 +128,7 @@ router.post('/save-card', async (req, res) => {
     console.log('💾 Card Save - City:', finalCity || 'KOI CITY NAHI AAYI');
     let finalPhoto = photo || profilePic || '';
     if (finalPhoto && finalPhoto.startsWith('data:image')) {
-      console.log('📸 Worker Card Pic Supabase Storage par ja rahi hai...');
+      console.log('📸 Worker Card Pic R2 par ja rahi hai...');
       finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
     }
     const { data: card, error } = await supabase

@@ -1,5 +1,5 @@
 const supabase = require('../config/supabase');
-const { uploadBase64ToSupabase } = require('../config/supabaseStorage');
+const { uploadBase64ToR2: uploadBase64ToSupabase, deleteFromR2 } = require('../config/r2Storage');
 
 const MAX_PRODUCTS_PER_SHOP = parseInt(process.env.MAX_PRODUCTS_PER_SHOP) || 50;
 
@@ -124,7 +124,8 @@ const fixProductForShow = (p) => {
   obj.showPhone = displayNumber;
   obj.phone = obj.phone || obj.owner_phone || "";
   obj.ownerPhone = obj.owner_phone || obj.phone || "";
-  const pics = [obj.pic_url, obj.pic_url2, obj.pic_url3, obj.pic_url4].filter(u => u && String(u).startsWith('http'));
+  // FIX: 5 Pic
+  const pics = [obj.pic_url, obj.pic_url2, obj.pic_url3, obj.pic_url4, obj.pic_url5].filter(u => u && String(u).startsWith('http'));
   obj.image = pics[0] || obj.pic_url || obj.image || "";
   obj.images = pics.length ? pics : (obj.pic_url ? [obj.pic_url] : []);
   const cityVal = obj.city || obj.city_name || "";
@@ -162,17 +163,10 @@ const cleanCity = (c) => (typeof c === 'string' ? c.trim() : '');
 const deletePicFromStorage = async (url) => {
   try {
     if (!url || typeof url !== 'string') return;
-    if (url.includes('pravatar') || url.includes('cloudinary')) return;
-    if (!url.includes('/pics/')) return;
-    const path = url.split('/pics/')[1].split('?')[0];
-    if (!path) return;
-    const { error } = await supabase.storage.from('pics').remove([decodeURIComponent(path)]);
-    if (error) {
-      const { error: error2 } = await supabase.storage.from('pics').remove([path]);
-      if (!error2) console.log('🖼️ Product Pic Storage se Delete:', path);
-      else console.log('Product Pic Storage delete fail:', path, error2.message);
-    } else console.log('🖼️ Product Pic Storage se Delete:', path);
-  } catch (e) { console.log('Product Pic Storage delete fail:', e.message); }
+    if (url.includes('pravatar')) return;
+    await deleteFromR2(url);
+    console.log('🖼️ Product Pic R2 se Delete:', url);
+  } catch (e) { console.log('Product Pic R2 delete fail:', e.message); }
 };
 
 exports.getCurrentUser = async (req, res) => {
@@ -214,7 +208,8 @@ exports.addProduct = async (req, res) => {
     let allRawImages = [];
     if (Array.isArray(images) && images.length) allRawImages.push(...images);
     else if (image) allRawImages.push(image);
-    allRawImages = [...new Set(allRawImages.filter(Boolean))].slice(0, 4);
+    // FIX: 5 Pic
+    allRawImages = [...new Set(allRawImages.filter(Boolean))].slice(0, 5);
     console.log('📸 Product Pics - Total Unique:', allRawImages.length);
     let finalImages = [];
     for (const img of allRawImages) {
@@ -231,6 +226,7 @@ exports.addProduct = async (req, res) => {
       pic_url2: finalImages[1] || "",
       pic_url3: finalImages[2] || "",
       pic_url4: finalImages[3] || "",
+      pic_url5: finalImages[4] || "",
       phone: loggedInPhone,
       owner_phone: loggedInPhone,
       contact_number: normContact,
@@ -264,8 +260,8 @@ exports.getAllProducts = async (req, res) => {
     console.log('📍 getAllProducts - City Filter:', city || 'KOI FILTER NAHI - SAARE BHEJ RAHE HAIN');
     let query = supabase
       .from('products')
-      // FIX: Nayi maloomat bhi mangwao
-      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
+      // FIX: Nayi maloomat aur 5th pic bhi mangwao
+      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,pic_url5,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
       .order('created_at', { ascending: false })
       .limit(200);
     if (city) {
@@ -288,7 +284,7 @@ exports.getShopProducts = async (req, res) => {
     const normPhone = normalizePhone(phone, cc);
     const { data, error } = await supabase
       .from('products')
-      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
+      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,pic_url5,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
       .order('created_at', { ascending: false })
       .limit(500);
     if (error) throw new Error(error.message);
@@ -357,7 +353,8 @@ exports.updateProduct = async (req, res) => {
     let editImages = [];
     if (Array.isArray(body.images) && body.images.length) editImages = body.images;
     else if (body.image) editImages = [body.image];
-    editImages = [...new Set(editImages.filter(Boolean))].slice(0, 4);
+    // FIX: 5 Pic
+    editImages = [...new Set(editImages.filter(Boolean))].slice(0, 5);
     if (editImages.length) {
       const finalEdit = [];
       for (const img of editImages) {
@@ -371,6 +368,7 @@ exports.updateProduct = async (req, res) => {
       body.pic_url2 = finalEdit[1] || "";
       body.pic_url3 = finalEdit[2] || "";
       body.pic_url4 = finalEdit[3] || "";
+      body.pic_url5 = finalEdit[4] || "";
     }
     delete body._id; delete body.productNumber; delete body.productNo; delete body.number;
     delete body.cityName; delete body.shopCity; delete body.ownerPhone; delete body.contactNumber; delete body.contactPhone;
@@ -394,6 +392,7 @@ exports.deleteProduct = async (req, res) => {
     if (product.pic_url2) await deletePicFromStorage(product.pic_url2);
     if (product.pic_url3) await deletePicFromStorage(product.pic_url3);
     if (product.pic_url4) await deletePicFromStorage(product.pic_url4);
+    if (product.pic_url5) await deletePicFromStorage(product.pic_url5);
     await supabase.from('products').delete().eq('id', req.params.id);
     res.json({ message: "Product delete ho gaya" });
   } catch (e) {

@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
-const supabase = require('../config/supabase'); // NAYA - config Folder me hai
-const { uploadBase64ToSupabase } = require('../config/supabaseStorage'); // NAYA - Pics ke liye
+const supabase = require('../config/supabase'); // Database - Supabase par hi rahega
+const { uploadBase64ToR2: uploadBase64ToSupabase, deleteFromR2 } = require('../config/r2Storage'); // Pics - R2 par
 
 const MAX_WORKER_CARDS = parseInt(process.env.MAX_WORKER_CARDS) || 3;
 
@@ -71,10 +71,10 @@ async function saveCardHandler(req, res) {
       return res.status(400).json({ success: false, message: `Limit Khatam! Ek Phone par sirf ${MAX_WORKER_CARDS} Card add kar sakte ho. Naya add karne ke liye pehle purana delete karo.` });
     }
 
-    // Pic - Agar base64 hai to pehle Supabase Storage par daalo, Link lo
+    // Pic - Agar base64 hai to pehle R2 par daalo, Link lo
     let finalPhoto = req.body.photo || req.body.photoUrl || req.body.profilePic || req.body.image || '';
     if (finalPhoto && finalPhoto.startsWith('data:image')) {
-      console.log('📸 Card Pic Supabase Storage par ja rahi hai...');
+      console.log('📸 Card Pic R2 par ja rahi hai...');
       finalPhoto = await uploadBase64ToSupabase(finalPhoto, 'cards');
       console.log('✅ Card Pic ka Link mil gaya:', finalPhoto);
     }
@@ -172,6 +172,11 @@ router.delete('/:id', async (req, res) => {
 
     if (error) return res.status(500).json({ success: false, message: error.message });
     if (!deleted) return res.status(404).json({ success: false, message: 'Card nahi mila' });
+
+    // Card ki Pic bhi R2 se delete kar do
+    if (deleted.pic_url) {
+      try { await deleteFromR2(deleted.pic_url); } catch (e) {}
+    }
 
     res.json({ success: true, message: 'Card delete ho gaya', card: formatCard(deleted) });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }

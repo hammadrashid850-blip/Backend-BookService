@@ -1,5 +1,5 @@
 const supabase = require('../config/supabase');
-const { uploadBase64ToSupabase } = require('../config/supabaseStorage');
+const { uploadBase64ToR2: uploadBase64ToSupabase } = require('../config/r2Storage');
 const bcrypt = require('bcryptjs');
 
 // ✅ FINAL - 31 Din Wala Lock - Test Mode Khatam!
@@ -64,7 +64,6 @@ const phoneVariants = (phone, countryCode) => {
 };
 
 // ✅ FIX - publicUser Sirf Response me Aliases Bhejega - Database me Nahi!
-// Response me shopName / gmail / profilePic bhejna Sahi hai, Database me bhejna Galat hai!
 const publicUser = (user) => {
   if (!user) return null;
   const result = { ...user };
@@ -662,7 +661,6 @@ exports.reportShopLock = async (req, res) => {
       console.log('Lock Report mili:', phone, 'Locked:', isLocked, 'DaysUsed:', daysUsed, 'Name:', name, 'Email:', email, 'Photo:', photo ? 'Hai' : 'Nahi');
       const user = await getUserByPhone(phone, cc);
       if (user) {
-        // ✅ Sirf Ye 5 Column Hain Supabase me - Baaki Bhejne se Pura Update Fail Ho Jata Tha!
         const update = {};
         if (name) update.name = name;
         if (email) update.email = email;
@@ -745,7 +743,6 @@ exports.getLockedShops = async (req, res) => {
       const left = TOTAL_DAYS - safeUsed;
       const isLocked = elapsedMs >= TOTAL_MS || u.shop_force_lock === true;
       if (!isLocked) continue;
-      // ✅ Response me Aliases bhej rahe hain - Database me nahi!
       locked.push({
         _id: u.id,
         phone: u.phone,
