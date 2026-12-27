@@ -847,3 +847,49 @@ exports.deleteShopForAdmin = async (req, res) => {
     return res.json({ success: false, message: e.message });
   }
 };
+// ===== ADMIN PANEL - Total Users / Shop / Customer / Worker gintee =====
+exports.getAdminStats = async (req, res) => {
+  try {
+    const countByRole = async (role) => {
+      const { count, error } = await supabase
+        .from('users')
+        .select('*', { count: 'exact', head: true })
+        .eq('role', role);
+      if (error) throw new Error(error.message);
+      return count || 0;
+    };
+
+    const { count: totalUsers, error } = await supabase
+      .from('users')
+      .select('*', { count: 'exact', head: true });
+    if (error) throw new Error(error.message);
+
+    const [totalShops, totalCustomers, totalWorkers] = await Promise.all([
+      countByRole('shop'),
+      countByRole('customer'),
+      countByRole('worker'),
+    ]);
+
+    const total = totalUsers || 0;
+    const noRole = total - totalShops - totalCustomers - totalWorkers;
+
+    console.log('📊 Admin Stats:', { total, totalShops, totalCustomers, totalWorkers, noRole });
+
+    res.json({
+      success: true,
+      totalUsers: total,
+      totalShops,
+      totalCustomers,
+      totalWorkers,
+      noRole: noRole > 0 ? noRole : 0,
+      // Admin panel ke purane naam bhi bhej diye, jo bhi use ho chal jayega
+      users: total,
+      shops: totalShops,
+      customers: totalCustomers,
+      workers: totalWorkers,
+    });
+  } catch (e) {
+    console.log('Admin Stats Error:', e.message);
+    res.status(500).json({ success: false, message: e.message });
+  }
+};
