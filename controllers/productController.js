@@ -124,7 +124,6 @@ const fixProductForShow = (p) => {
   obj.showPhone = displayNumber;
   obj.phone = obj.phone || obj.owner_phone || "";
   obj.ownerPhone = obj.owner_phone || obj.phone || "";
-  // FIX: 5 Pic
   const pics = [obj.pic_url, obj.pic_url2, obj.pic_url3, obj.pic_url4, obj.pic_url5].filter(u => u && String(u).startsWith('http'));
   obj.image = pics[0] || obj.pic_url || obj.image || "";
   obj.images = pics.length ? pics : (obj.pic_url ? [obj.pic_url] : []);
@@ -143,7 +142,6 @@ const fixProductForShow = (p) => {
   const descVal = String(obj.description || obj.desc || "").trim();
   obj.description = descVal;
   obj.desc = descVal;
-  // FIX: Bike/Car aur Rent/Car ki maloomat app ko bhejo
   obj.saleType = obj.sale_type || "";
   obj.model = obj.model || "";
   obj.year = obj.year || "";
@@ -155,6 +153,12 @@ const fixProductForShow = (p) => {
   obj.likesCount = Number(obj.likes_count) || 0;
   obj.likes = obj.likesCount;
   obj.likedBy = Array.isArray(obj.liked_by) ? obj.liked_by : [];
+  // ===== VIEWS =====
+  obj.viewsCount = Number(obj.views_count) || 0;
+  obj.views = obj.viewsCount;
+  obj.viewedBy = Array.isArray(obj.viewed_by) ? obj.viewed_by : [];
+  // ===== SCORE - Likes + Views mila kar =====
+  obj.score = obj.viewsCount + (obj.likesCount * 5);
   return obj;
 };
 
@@ -183,7 +187,6 @@ exports.getCurrentUser = async (req, res) => {
 
 exports.addProduct = async (req, res) => {
   try {
-    // FIX: Nayi maloomat bhi lo
     const { name, price, stock, category, image, images, phone, ownerPhone, contactNumber, contactPhone, city, cityName, shopCity, productNumber, productNo, number, description, desc, saleType, model, year, rentType, pricePerDay, pricePerHour } = req.body;
     const cc = getCountryCodeFromReq(req);
     const loggedInPhone = normalizePhone(ownerPhone || phone, cc);
@@ -208,7 +211,6 @@ exports.addProduct = async (req, res) => {
     let allRawImages = [];
     if (Array.isArray(images) && images.length) allRawImages.push(...images);
     else if (image) allRawImages.push(image);
-    // FIX: 5 Pic
     allRawImages = [...new Set(allRawImages.filter(Boolean))].slice(0, 5);
     console.log('📸 Product Pics - Total Unique:', allRawImages.length);
     let finalImages = [];
@@ -235,13 +237,15 @@ exports.addProduct = async (req, res) => {
       city_name: finalCity,
       product_number: finalNumber,
       description: finalDesc,
-      // FIX: Nayi maloomat save karo
       sale_type: saleType || "",
       model: model || "",
       year: year ? String(year) : "",
       rent_type: rentType || "",
       price_per_day: pricePerDay ? String(pricePerDay) : "",
       price_per_hour: pricePerHour ? String(pricePerHour) : "",
+      // ===== VIEWS - Naya product 0 se shuru =====
+      views_count: 0,
+      viewed_by: [],
     }]).select().single();
     if (error) throw new Error(error.message);
     try {
@@ -260,8 +264,8 @@ exports.getAllProducts = async (req, res) => {
     console.log('📍 getAllProducts - City Filter:', city || 'KOI FILTER NAHI - SAARE BHEJ RAHE HAIN');
     let query = supabase
       .from('products')
-      // FIX: Nayi maloomat aur 5th pic bhi mangwao
-      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,pic_url5,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
+      // ===== VIEWS bhi mangwao =====
+      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,pic_url5,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,views_count,viewed_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
       .order('created_at', { ascending: false })
       .limit(200);
     if (city) {
@@ -270,6 +274,8 @@ exports.getAllProducts = async (req, res) => {
     const { data, error } = await query;
     if (error) throw new Error(error.message);
     let products = (data || []).map(fixProductForShow);
+    // ===== FIX - Likes + Views zyada wala upar =====
+    products.sort((a, b) => (b.score - a.score) || ((Number(a.productNumber) || 999) - (Number(b.productNumber) || 999)));
     res.json({ products });
   } catch (e) {
     res.status(500).json({ message: e.message });
@@ -284,7 +290,7 @@ exports.getShopProducts = async (req, res) => {
     const normPhone = normalizePhone(phone, cc);
     const { data, error } = await supabase
       .from('products')
-      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,pic_url5,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
+      .select('id,name,price,stock,category,pic_url,pic_url2,pic_url3,pic_url4,pic_url5,phone,owner_phone,contact_number,contact_phone,city,city_name,product_number,description,created_at,status,likes_count,liked_by,views_count,viewed_by,sale_type,model,year,rent_type,price_per_day,price_per_hour')
       .order('created_at', { ascending: false })
       .limit(500);
     if (error) throw new Error(error.message);
@@ -343,7 +349,6 @@ exports.updateProduct = async (req, res) => {
     if (body.description !== undefined || body.desc !== undefined) {
       body.description = String(body.description || body.desc || "").trim();
     }
-    // FIX: Edit me nayi maloomat bhi save karo
     if (body.saleType !== undefined) body.sale_type = body.saleType || "";
     if (body.model !== undefined) body.model = body.model || "";
     if (body.year !== undefined) body.year = body.year ? String(body.year) : "";
@@ -353,7 +358,6 @@ exports.updateProduct = async (req, res) => {
     let editImages = [];
     if (Array.isArray(body.images) && body.images.length) editImages = body.images;
     else if (body.image) editImages = [body.image];
-    // FIX: 5 Pic
     editImages = [...new Set(editImages.filter(Boolean))].slice(0, 5);
     if (editImages.length) {
       const finalEdit = [];
@@ -373,8 +377,10 @@ exports.updateProduct = async (req, res) => {
     delete body._id; delete body.productNumber; delete body.productNo; delete body.number;
     delete body.cityName; delete body.shopCity; delete body.ownerPhone; delete body.contactNumber; delete body.contactPhone;
     delete body.image; delete body.images; delete body.photo; delete body.desc; delete body.createdAt;
-    // FIX: App wale naam hata do, database wale naam reh gaye
     delete body.rentType; delete body.saleType; delete body.pricePerDay; delete body.pricePerHour;
+    // ===== VIEWS / LIKES edit se na badlen =====
+    delete body.views; delete body.viewsCount; delete body.views_count; delete body.viewedBy; delete body.viewed_by;
+    delete body.likes; delete body.likesCount; delete body.likes_count; delete body.likedBy; delete body.liked_by; delete body.score;
     const { data: product, error } = await supabase.from('products').update(body).eq('id', req.params.id).select().single();
     if (error) throw new Error(error.message);
     if (!product) return res.status(404).json({ message: "Product nahi mila" });
@@ -583,6 +589,42 @@ exports.toggleProductLike = async (req, res) => {
     if (updateError) throw new Error(updateError.message);
 
     res.json({ success: true, liked, likesCount: likedBy.length, likes: likedBy.length, product: fixProductForShow(data) });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+};
+
+// ===== VIEWS - Ek phone se ek hi view, dobara kholne par nahi barhega =====
+exports.addProductView = async (req, res) => {
+  try {
+    const phone = String(req.body.phone || req.body.userPhone || '').replace(/\D/g, '');
+    if (!phone) return res.status(400).json({ success: false, message: 'Phone nahi mila' });
+    const me = getLast10(phone);
+
+    const { data: product, error } = await supabase
+      .from('products')
+      .select('id, viewed_by, views_count')
+      .eq('id', req.params.id)
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!product) return res.status(404).json({ success: false, message: 'Product nahi mila' });
+
+    let viewedBy = Array.isArray(product.viewed_by) ? product.viewed_by : [];
+    if (viewedBy.includes(me)) {
+      return res.json({ success: true, alreadyViewed: true, viewsCount: viewedBy.length, views: viewedBy.length });
+    }
+    viewedBy.push(me);
+
+    const { data, error: updateError } = await supabase
+      .from('products')
+      .update({ viewed_by: viewedBy, views_count: viewedBy.length })
+      .eq('id', req.params.id)
+      .select()
+      .single();
+    if (updateError) throw new Error(updateError.message);
+
+    console.log('👁 Product View:', req.params.id, viewedBy.length);
+    res.json({ success: true, alreadyViewed: false, viewsCount: viewedBy.length, views: viewedBy.length, product: fixProductForShow(data) });
   } catch (e) {
     res.status(500).json({ success: false, message: e.message });
   }
