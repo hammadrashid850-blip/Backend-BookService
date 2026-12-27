@@ -143,6 +143,93 @@ router.post('/', upload.any(), createAd);
 router.post('/create', upload.any(), createAd);
 router.post('/upload', upload.any(), createAd);
 
+// ===== NEW - APP BACKGROUND VIDEO =====
+// Admin panel se video yahan upload hogi, app yahan se legi
+// ads table me hi save hogi, placement = 'appBackground'
+router.get('/background', async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from('ads')
+      .select('*')
+      .eq('placement', 'appBackground')
+      .eq('is_active', true)
+      .order('created_at', { ascending: false })
+      .limit(1);
+    if (error) throw new Error(error.message);
+    const bg = (data || [])[0];
+    if (!bg || !bg.media_url) {
+      return res.json({ success: true, enabled: false, videoUrl: '', overlay: 0.78 });
+    }
+    res.json({
+      success: true,
+      enabled: true,
+      videoUrl: bg.media_url,
+      url: bg.media_url,
+      overlay: 0.78,
+      background: { enabled: true, videoUrl: bg.media_url, overlay: 0.78 },
+    });
+  } catch (e) {
+    console.log('Background Video Get Error:', e.message);
+    // Column na ho to bhi app band na ho, video off bhej do
+    res.json({ success: true, enabled: false, videoUrl: '', overlay: 0.78 });
+  }
+});
+
+router.post('/background', upload.any(), async (req, res) => {
+  try {
+    const { videoUrl, url, enabled, base64 } = req.body || {};
+
+    // Admin ne band kiya to purani background video off kar do
+    if (enabled === false || enabled === 'false') {
+      await supabase.from('ads').update({ is_active: false }).eq('placement', 'appBackground');
+      return res.json({ success: true, enabled: false, videoUrl: '', message: 'Background video band ho gayi' });
+    }
+
+    let finalUrl = videoUrl || url || '';
+    let publicId = '';
+    const file = req.file || (Array.isArray(req.files) ? req.files[0] : (req.files?.file?.[0] || req.files?.media?.[0] || req.files?.video?.[0]));
+    if (file) {
+      const safeName = String(file.originalname || 'background.mp4').replace(/\s+/g, '-');
+      const key = `background/${Date.now()}-${safeName}`;
+      finalUrl = await uploadPicToR2(file.buffer, key, file.mimetype || 'video/mp4');
+      publicId = key;
+    }
+    if (!finalUrl && base64) {
+      finalUrl = await uploadBase64ToR2(base64, 'background');
+      publicId = finalUrl.split('/background/')[1] ? 'background/' + finalUrl.split('/background/')[1] : '';
+    }
+    if (!finalUrl) {
+      return res.status(400).json({ success: false, message: 'Background video nahi mili' });
+    }
+
+    // Purani background video band karo, sirf nayi chalegi
+    await supabase.from('ads').update({ is_active: false }).eq('placement', 'appBackground');
+
+    const { data: newBg, error } = await supabase.from('ads').insert([{
+      title: 'App Background',
+      media_url: finalUrl,
+      media_type: 'video',
+      duration: 0,
+      role: 'both',
+      target: 'both',
+      audience: 'both',
+      public_id: publicId,
+      is_active: true,
+      install_button_text: '',
+      install_link: '',
+      show_on_home: false,
+      is_home_card: false,
+      placement: 'appBackground',
+    }]).select().single();
+    if (error) throw new Error(error.message);
+
+    res.json({ success: true, enabled: true, videoUrl: finalUrl, message: 'Background video save ho gayi', background: formatAd(newBg) });
+  } catch (e) {
+    console.log('Background Video Save Error:', e);
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
 router.get('/', async (req, res) => {
   try {
     const { data: ads, error } = await supabase.from('ads').select('*').order('created_at', { ascending: false });
@@ -161,6 +248,8 @@ router.get('/active', async (req, res) => {
     if (error) throw new Error(error.message);
 
     const ads = (allAds || []).filter(a => {
+      // Background video ad me kabhi na aaye
+      if (a.placement === 'appBackground') return false;
       const roles = [a.role, a.target, a.audience];
       return roles.includes(role) || roles.includes('both') || roles.includes('all') || (role === 'shop' && roles.includes('shop'));
     }).map(formatAd);
