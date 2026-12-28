@@ -359,7 +359,7 @@ app.get('/api/admin/daily-opens', async (req, res) => {
       const { count } = await supabase.from('app_opens').select('*', { count: 'exact', head: true }).eq('open_date', dateStr);
       days.push({ date: dateStr, day: dayNames[pakDay.getUTCDay()], count: count || 0 });
     }
-    const since = new Date(Date.now() - 90 * 1000).toISOString();
+    const since = new Date(Date.now() - 45 * 1000).toISOString();
     const { count: activeNow } = await supabase.from('users').select('*', { count: 'exact', head: true }).gte('last_seen', since);
     res.json({ success: true, days, activeNow: activeNow || 0, today: days[days.length - 1]?.count || 0 });
   } catch (e) { res.json({ success: false, message: e.message, days: [], activeNow: 0 }); }
