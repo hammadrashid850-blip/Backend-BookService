@@ -347,7 +347,7 @@ app.post('/api/user/heartbeat', async (req, res) => {
   } catch (e) { res.json({ success: false, message: e.message }); }
 });
 
-// Admin panel ke liye - pichle 7 din + abhi active
+// Admin panel ke liye - pichle 7 din + abhi active + total days/users
 app.get('/api/admin/daily-opens', async (req, res) => {
   try {
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -361,8 +361,38 @@ app.get('/api/admin/daily-opens', async (req, res) => {
     }
     const since = new Date(Date.now() - 45 * 1000).toISOString();
     const { count: activeNow } = await supabase.from('users').select('*', { count: 'exact', head: true }).gte('last_seen', since);
-    res.json({ success: true, days, activeNow: activeNow || 0, today: days[days.length - 1]?.count || 0 });
-  } catch (e) { res.json({ success: false, message: e.message, days: [], activeNow: 0 }); }
+    // ===== NEW - Kitne din ho gaye + Total users counting =====
+    const { data: firstRow } = await supabase.from('app_opens').select('open_date').order('open_date', { ascending: true }).limit(1).maybeSingle();
+    const { count: totalOpens } = await supabase.from('app_opens').select('*', { count: 'exact', head: true });
+    let totalDays = 1;
+    if (firstRow?.open_date) {
+      const start = new Date(firstRow.open_date + 'T00:00:00Z').getTime();
+      const todayMs = new Date(pakDate() + 'T00:00:00Z').getTime();
+      totalDays = Math.floor((todayMs - start) / (24 * 60 * 60 * 1000)) + 1;
+      if (totalDays < 1) totalDays = 1;
+    }
+    res.json({ success: true, days, activeNow: activeNow || 0, today: days[days.length - 1]?.count || 0, totalDays, totalOpens: totalOpens || 0 });
+  } catch (e) { res.json({ success: false, message: e.message, days: [], activeNow: 0, totalDays: 1, totalOpens: 0 }); }
+});
+
+// ===== NEW - Poore mahine ki counting, Excel ke liye =====
+app.get('/api/admin/monthly-opens', async (req, res) => {
+  try {
+    const month = String(req.query.month || pakDate().slice(0, 7));
+    const [y, m] = month.split('-').map(Number);
+    const totalDaysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const days = [];
+    let total = 0;
+    for (let d = 1; d <= totalDaysInMonth; d++) {
+      const dateStr = `${month}-${String(d).padStart(2, '0')}`;
+      const { count } = await supabase.from('app_opens').select('*', { count: 'exact', head: true }).eq('open_date', dateStr);
+      const dayName = dayNames[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+      days.push({ date: dateStr, day: dayName, count: count || 0 });
+      total += count || 0;
+    }
+    res.json({ success: true, month, days, total });
+  } catch (e) { res.json({ success: false, message: e.message, days: [], total: 0 }); }
 });
 
 app.use('/api/ads', require('./routes/adRoutes'));
