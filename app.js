@@ -316,6 +316,55 @@ const onlineStatusHandler = async (req, res) => {
 app.post('/api/worker/online-status', onlineStatusHandler);
 app.post('/api/cards/online-status', onlineStatusHandler);
 
+// ===== NEW - Roz ki counting + Abhi active counting =====
+// Pakistan ki date, taake raat 12 baje din sahi badle
+const pakDate = (d = new Date()) => new Date(d.getTime() + 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+
+// App khula - din me ek banda ek hi dafa gina jayega
+app.post('/api/user/app-open', async (req, res) => {
+  try {
+    const phone = String(req.body.phone || '').replace(/\D/g, '');
+    if (!phone) return res.json({ success: false, message: 'Phone chahiye' });
+    const today = pakDate();
+    const { error } = await supabase.from('app_opens').upsert(
+      { phone, open_date: today },
+      { onConflict: 'phone,open_date', ignoreDuplicates: true }
+    );
+    if (error) console.log('App open save fail:', error.message);
+    try { await supabase.from('users').update({ last_seen: new Date().toISOString() }).in('phone', getPhoneVariants(phone)); } catch (e) {}
+    console.log('📱 App khula:', phone, today);
+    res.json({ success: true, date: today });
+  } catch (e) { res.json({ success: false, message: e.message }); }
+});
+
+// App khula hai - har 30 second me aata hai
+app.post('/api/user/heartbeat', async (req, res) => {
+  try {
+    const phone = String(req.body.phone || '').replace(/\D/g, '');
+    if (!phone) return res.json({ success: false, message: 'Phone chahiye' });
+    await supabase.from('users').update({ last_seen: new Date().toISOString() }).in('phone', getPhoneVariants(phone));
+    res.json({ success: true });
+  } catch (e) { res.json({ success: false, message: e.message }); }
+});
+
+// Admin panel ke liye - pichle 7 din + abhi active
+app.get('/api/admin/daily-opens', async (req, res) => {
+  try {
+    const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const days = [];
+    for (let i = 6; i >= 0; i--) {
+      const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
+      const dateStr = pakDate(d);
+      const pakDay = new Date(d.getTime() + 5 * 60 * 60 * 1000);
+      const { count } = await supabase.from('app_opens').select('*', { count: 'exact', head: true }).eq('open_date', dateStr);
+      days.push({ date: dateStr, day: dayNames[pakDay.getUTCDay()], count: count || 0 });
+    }
+    const since = new Date(Date.now() - 90 * 1000).toISOString();
+    const { count: activeNow } = await supabase.from('users').select('*', { count: 'exact', head: true }).gte('last_seen', since);
+    res.json({ success: true, days, activeNow: activeNow || 0, today: days[days.length - 1]?.count || 0 });
+  } catch (e) { res.json({ success: false, message: e.message, days: [], activeNow: 0 }); }
+});
+
 app.use('/api/ads', require('./routes/adRoutes'));
 app.use('/api/user', userRoutes);
 app.use('/api/users', userRoutes);
