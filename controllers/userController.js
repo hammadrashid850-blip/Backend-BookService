@@ -611,7 +611,7 @@ exports.getLockedShops = async (req, res) => {
 
 exports.getAllShopsForAdmin = async (req, res) => {
   try {
-    const { data: all } = await supabase.from('users').select('*').eq('role', 'shop').order('updated_at', { ascending: false });
+    const { data: all } = await supabase.from('users').select('*').not('shop_sub_start', 'is', null).order('updated_at', { ascending: false });
     const shops = (all || []).map(shopForAdmin);
     res.json({ success: true, shops, count: shops.length });
   } catch (e) { res.status(500).json({ success: false, message: e.message }); }
@@ -641,14 +641,14 @@ exports.deleteShopForAdmin = async (req, res) => {
   } catch (e) { return res.json({ success: false, message: e.message }); }
 };
 
-// ===== ADMIN PANEL - Ek phone ek hi user gina jayega =====
+// ===== ADMIN PANEL - Shop product add karne par ginegi, Customer mode me jane se kam nahi hogi =====
 exports.getAdminStats = async (req, res) => {
   try {
     let all = [];
     let from = 0;
     const PAGE = 1000;
     while (true) {
-      const { data, error } = await supabase.from('users').select('phone, role').range(from, from + PAGE - 1);
+      const { data, error } = await supabase.from('users').select('phone, role, shop_sub_start').range(from, from + PAGE - 1);
       if (error) throw new Error(error.message);
       if (!data || data.length === 0) break;
       all = all.concat(data);
@@ -660,7 +660,7 @@ exports.getAdminStats = async (req, res) => {
       const digits = String(u.phone || '').replace(/\D/g, '');
       const key = digits.slice(-10) || String(u.phone || '');
       const old = byPhone.get(key);
-      if (!old || (!old.role && u.role)) byPhone.set(key, u);
+      if (!old || (!old.shop_sub_start && u.shop_sub_start) || (!old.role && u.role)) byPhone.set(key, u);
     }
     const users = [...byPhone.values()];
     let totalShops = 0, totalCustomers = 0, totalWorkers = 0, noRole = 0;
@@ -669,10 +669,11 @@ exports.getAdminStats = async (req, res) => {
       const raw = String(u.role || '').trim();
       roleNames[raw || '(khaali)'] = (roleNames[raw || '(khaali)'] || 0) + 1;
       const role = raw.toLowerCase();
-      if (role === 'shop') totalShops++;
-      else if (role === 'customer') totalCustomers++;
+      // ===== NEW - Product add karke 31 din ka timer start hua to Shop +1, mode badalne se -1 nahi =====
+      if (u.shop_sub_start) totalShops++;
+      if (role === 'customer') totalCustomers++;
       else if (role === 'worker') totalWorkers++;
-      else noRole++;
+      else if (role !== 'shop') noRole++;
     }
     console.log('📊 Admin Stats:', { totalUsers: users.length, totalShops, totalCustomers, totalWorkers, noRole, roleNames });
     res.json({
