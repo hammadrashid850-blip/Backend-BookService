@@ -21,7 +21,6 @@ const phoneVariants = (phone) => {
   return [...new Set(list)];
 };
 
-// FIX: Photo R2 par upload fail ho to dummy photo lag jayegi, kaam rukega nahi
 async function safeUploadPhoto(photo, folder) {
   let finalPhoto = photo || '';
   if (finalPhoto && finalPhoto.startsWith('data:image')) {
@@ -61,6 +60,8 @@ function formatCard(row) {
     cityName: row.city,
     shopCity: row.city,
     location: row.city,
+    area: row.area || '',
+    workerArea: row.area || '',
     country: row.country || '',
     isOnline: isOnline,
     is_online: isOnline,
@@ -94,10 +95,6 @@ async function attachRatings(cards) {
   }
 }
 
-// ===== NAYI LOGIC - Zyada Rating + Zyada Views wala Card sab se Upar =====
-// Score = Rating x 1000 + Rating dene wale log x 50 + Views
-// Maslan 5.0 rating wala hamesha 4.0 wale se upar hoga
-// Rating barabar ho to zyada views wala upar hoga
 function sortByRatingViews(cards) {
   return [...cards].sort((a, b) => {
     const scoreA = (Number(a.ratingAvg || 0) * 1000) + (Number(a.ratingCount || 0) * 50) + Number(a.views || 0);
@@ -109,9 +106,10 @@ function sortByRatingViews(cards) {
 
 router.post('/save-profile', async (req, res) => {
   try {
-    const { phone, name, profilePic, category } = req.body;
+    const { phone, name, profilePic, category, area, workerArea, city } = req.body;
     if (!phone) return res.json({ success: false, message: 'Phone chahiye' });
     let finalPic = await safeUploadPhoto(profilePic || '', 'profile');
+    const finalArea = String(area || workerArea || '').trim();
     const { data: existing } = await supabase
       .from('users')
       .select('*')
@@ -119,13 +117,16 @@ router.post('/save-profile', async (req, res) => {
       .maybeSingle();
     let worker;
     if (existing) {
+      const update = {
+        name: name || existing.name,
+        photo: finalPic || existing.photo,
+        category: category || existing.category,
+      };
+      if (finalArea) update.area = finalArea;
+      if (city) update.city = city;
       const { data, error } = await supabase
         .from('users')
-        .update({
-          name: name || existing.name,
-          photo: finalPic || existing.photo,
-          category: category || existing.category,
-        })
+        .update(update)
         .eq('phone', phone)
         .select()
         .single();
@@ -134,7 +135,7 @@ router.post('/save-profile', async (req, res) => {
     } else {
       const { data, error } = await supabase
         .from('users')
-        .insert([{ phone, name: name || '', photo: finalPic, category: category || '' }])
+        .insert([{ phone, name: name || '', photo: finalPic, category: category || '', area: finalArea, city: city || '' }])
         .select()
         .single();
       if (error) throw new Error(error.message);
@@ -145,6 +146,8 @@ router.post('/save-profile', async (req, res) => {
       profilePic: worker.photo,
       photo: worker.photo,
       photoUrl: worker.photo,
+      area: worker.area || '',
+      workerArea: worker.area || '',
     };
     res.json({ success: true, worker: formatted });
   } catch (e) {
@@ -154,7 +157,7 @@ router.post('/save-profile', async (req, res) => {
 
 router.post('/save-card', async (req, res) => {
   try {
-    const { ownerPhone, phone, name, profilePic, photo, category, city, cityName, shopCity, location, country } = req.body;
+    const { ownerPhone, phone, name, profilePic, photo, category, city, cityName, shopCity, location, country, area, workerArea } = req.body;
     const normalizedOwnerPhone = typeof ownerPhone === 'string' ? ownerPhone.replace(/\D/g, '') : '';
     if (!normalizedOwnerPhone) {
       return res.status(400).json({ success: false, message: 'Owner phone chahiye' });
@@ -173,8 +176,21 @@ router.post('/save-card', async (req, res) => {
       });
     }
     const finalCity = (city || cityName || shopCity || location || '').toString().trim();
-    // FIX: Photo fail ho to bhi card save hoga
     let finalPhoto = await safeUploadPhoto(photo || profilePic || '', 'cards');
+
+    // ===== AREA FIX - App se area lo, na mile to worker ke profile se uthao =====
+    let finalArea = String(area || workerArea || '').trim();
+    if (!finalArea) {
+      try {
+        const { data: ownerRows } = await supabase
+          .from('users')
+          .select('phone, area')
+          .in('phone', variants);
+        const owner = (ownerRows || []).find(u => u.area);
+        if (owner) finalArea = String(owner.area).trim();
+      } catch (e) {}
+    }
+
     const { data: card, error } = await supabase
       .from('worker_cards')
       .insert([{
@@ -184,6 +200,7 @@ router.post('/save-card', async (req, res) => {
         category: category || '',
         pic_url: finalPhoto,
         city: finalCity || 'Karachi',
+        area: finalArea,
         country: country || '',
         is_online: true,
       }])
@@ -217,6 +234,7 @@ router.post('/online-status', async (req, res) => {
 router.get('/list', async (req, res) => {
   try {
     const city = (req.query.city || '').toString().trim();
+    const area = (req.query.area || '').toString().trim();
     const { data, error } = await supabase
       .from('worker_cards')
       .select('*')
@@ -231,8 +249,12 @@ router.get('/list', async (req, res) => {
         return c1 === lowerCity || !c1 || c1 === '';
       });
     }
+    // ===== AREA FIX - Area manga ho to sirf usi area ke card =====
+    if (area) {
+      const lowerArea = area.toLowerCase();
+      workers = workers.filter(w => (w.area || '').toLowerCase() === lowerArea);
+    }
     workers = await attachRatings(workers);
-    // ===== NAYI LOGIC - Rating + Views zyada wala card sab se upar =====
     workers = sortByRatingViews(workers);
     res.json({ success: true, workers, cards: workers });
   } catch (e) {

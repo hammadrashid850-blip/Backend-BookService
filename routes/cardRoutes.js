@@ -37,6 +37,8 @@ function formatCard(row) {
     city: row.city,
     cityName: row.city,
     shopCity: row.city,
+    area: row.area || '',
+    workerArea: row.area || '',
     isOnline: isOnline,
     is_online: isOnline,
     online: isOnline,
@@ -69,8 +71,6 @@ async function attachRatings(cards) {
   }
 }
 
-// ===== NAYI LOGIC - Zyada Rating + Zyada Views wala Card sab se Upar =====
-// Score = Rating x 1000 + Rating dene wale log x 50 + Views
 function sortByRatingViews(cards) {
   return [...cards].sort((a, b) => {
     const scoreA = (Number(a.ratingAvg || 0) * 1000) + (Number(a.ratingCount || 0) * 50) + Number(a.views || 0);
@@ -116,6 +116,19 @@ async function saveCardHandler(req, res) {
       finalPhoto = 'https://i.pravatar.cc/100?img=22';
     }
 
+    // ===== AREA FIX - App se area lo, na mile to worker ke profile se uthao =====
+    let finalArea = String(req.body.area || req.body.workerArea || '').trim();
+    if (!finalArea) {
+      try {
+        const { data: ownerRows } = await supabase
+          .from('users')
+          .select('phone, area')
+          .in('phone', variants);
+        const owner = (ownerRows || []).find(u => u.area);
+        if (owner) finalArea = String(owner.area).trim();
+      } catch (e) {}
+    }
+
     const { data: newCard, error } = await supabase
       .from('worker_cards')
       .insert([{
@@ -124,6 +137,7 @@ async function saveCardHandler(req, res) {
         name: req.body.name || '',
         category: req.body.category || '',
         city: req.body.city || req.body.cityName || req.body.shopCity || 'Karachi',
+        area: finalArea,
         pic_url: finalPhoto,
         is_online: req.body.isOnline ?? req.body.is_online ?? req.body.online ?? true,
       }])
@@ -163,6 +177,7 @@ router.post('/online-status', async (req, res) => {
 router.get('/list', async (req, res) => {
   try {
     const city = cleanCity(req.query.city || "");
+    const area = cleanCity(req.query.area || "");
     const { data, error } = await supabase
       .from('worker_cards')
       .select('*')
@@ -182,8 +197,13 @@ router.get('/list', async (req, res) => {
       });
     }
 
+    // ===== AREA FIX - Area manga ho to sirf usi area ke card =====
+    if (area) {
+      const lowerArea = area.toLowerCase();
+      cards = cards.filter(c => (c.area || '').toLowerCase() === lowerArea);
+    }
+
     cards = await attachRatings(cards);
-    // ===== NAYI LOGIC - Rating + Views zyada wala card sab se upar =====
     cards = sortByRatingViews(cards);
 
     res.json({ success: true, cards, workers: cards });

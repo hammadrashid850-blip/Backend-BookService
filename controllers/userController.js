@@ -37,7 +37,6 @@ const normalizePhone = (phone, countryCode) => {
   return s;
 };
 
-// ===== FIX - Har format wala number dhoondo, taake duplicate entry na bane =====
 const phoneVariants = (phone, countryCode) => {
   if (!phone) return [];
   const list = new Set();
@@ -75,6 +74,8 @@ const publicUser = (user) => {
   result.photo = result.photo || '';
   result.profilePic = result.photo || '';
   result.pic = result.photo || '';
+  result.area = result.area || '';
+  result.workerArea = result.area || '';
   return result;
 };
 
@@ -295,6 +296,8 @@ exports.saveCity = saveField((req) => {
   const update = {};
   if (req.body.city !== undefined) update.city = req.body.city;
   if (req.body.country !== undefined) update.country = req.body.country;
+  const area = req.body.area || req.body.workerArea;
+  if (area !== undefined) update.area = area;
   return update;
 }, 'City Save Ho Gayi');
 
@@ -344,10 +347,11 @@ exports.saveProfile = async (req, res) => {
   try {
     const cc = getCountryCodeFromReq(req);
     const phone = normalizePhone(req.body.phone, cc);
-    let { name, email, photo, country, city, role } = req.body;
+    let { name, email, photo, country, city, role, area } = req.body;
     if (req.body.gmail && !email) email = req.body.gmail;
     if (req.body.shopName && !name) name = req.body.shopName;
     if (req.body.profilePic && !photo) photo = req.body.profilePic;
+    if (req.body.workerArea && !area) area = req.body.workerArea;
     if (!phone) return res.status(400).json({ success: false, message: 'Phone chahiye' });
     const firstDigitError = await validatePhoneFirstDigit(phone, cc);
     if (firstDigitError) return res.status(400).json({ success: false, message: firstDigitError });
@@ -358,6 +362,7 @@ exports.saveProfile = async (req, res) => {
     if (photo !== undefined) update.photo = photo;
     if (country !== undefined) update.country = country;
     if (city !== undefined) update.city = city;
+    if (area !== undefined) update.area = area;
     if (role !== undefined) update.role = String(role).trim().toLowerCase();
     let user = await getUserByPhone(phone, cc);
     if (user) {
@@ -589,7 +594,7 @@ const shopForAdmin = (u) => {
     _id: u.id, phone: u.phone,
     name: u.name || 'Naam nahi hai', shopName: u.name || 'Naam nahi hai',
     email: u.email || '', gmail: u.email || '',
-    city: u.city || '', country: u.country || '',
+    city: u.city || '', country: u.country || '', area: u.area || '',
     photo: u.photo || '', profilePic: u.photo || '', pic: u.photo || '',
     role: u.role || 'shop',
     shopSubStart: u.shop_sub_start || null, shopLastPay: u.shop_last_pay || null,
@@ -641,7 +646,6 @@ exports.deleteShopForAdmin = async (req, res) => {
   } catch (e) { return res.json({ success: false, message: e.message }); }
 };
 
-// ===== ADMIN PANEL - Shop product add karne par ginegi, Customer mode me jane se kam nahi hogi =====
 exports.getAdminStats = async (req, res) => {
   try {
     let all = [];
@@ -669,7 +673,6 @@ exports.getAdminStats = async (req, res) => {
       const raw = String(u.role || '').trim();
       roleNames[raw || '(khaali)'] = (roleNames[raw || '(khaali)'] || 0) + 1;
       const role = raw.toLowerCase();
-      // ===== NEW - Product add karke 31 din ka timer start hua to Shop +1, mode badalne se -1 nahi =====
       if (u.shop_sub_start) totalShops++;
       if (role === 'customer') totalCustomers++;
       else if (role === 'worker') totalWorkers++;
