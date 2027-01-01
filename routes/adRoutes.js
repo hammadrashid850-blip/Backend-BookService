@@ -11,7 +11,6 @@ const upload = multer({
 
 console.log('R2 Ads:', process.env.R2_BUCKET_NAME ? 'OK - ' + process.env.R2_BUCKET_NAME : 'MISSING');
 
-// R2 par upload - Wapis link aur file ka naam (publicId) dono deta hai
 const uploadToR2 = async (buffer, mediaType, originalname, mimetype) => {
   const safeName = String(originalname || (mediaType === 'video' ? 'ad.mp4' : 'ad.jpg')).replace(/\s+/g, '-');
   const key = `ads/${Date.now()}-${safeName}`;
@@ -19,11 +18,18 @@ const uploadToR2 = async (buffer, mediaType, originalname, mimetype) => {
   return { secure_url: url, public_id: key };
 };
 
-// ===== NEW - Home Card wala field bhi Frontend ko bhejna =====
+// ===== Home + Product dono ka check =====
+function isHomeAd(row) {
+  return row.show_on_home === true || row.show_on_home === 'true' || row.is_home_card === true || row.is_home_card === 'true' || row.placement === 'customerHome' || row.showOnHome === true || row.showOnHome === 'true';
+}
+function isProductAd(row) {
+  return row.placement === 'productList' || row.placement === 'products' || row.placement === 'product' || row.show_on_product === true || row.show_on_product === 'true' || row.is_product_card === true || row.is_product_card === 'true' || row.showOnProduct === true || row.showOnProduct === 'true';
+}
+
 function formatAd(row) {
   if (!row) return row;
-  // Supabase se 'true' / true / 'false' kuch bhi aaye, sahi Boolean bana do
-  const isHome = row.show_on_home === true || row.show_on_home === 'true' || row.is_home_card === true || row.is_home_card === 'true' || row.placement === 'customerHome' || row.showOnHome === true || row.showOnHome === 'true';
+  const isHome = isHomeAd(row);
+  const isProduct = isProductAd(row);
   return {
     ...row,
     id: row.id,
@@ -45,33 +51,35 @@ function formatAd(row) {
     installButtonText: row.install_button_text || '',
     installLink: row.install_link || '',
     installButtonLink: row.install_link || '',
-    // ===== NEW - Home Card ke liye =====
     showOnHome: isHome,
     show_on_home: isHome,
     isHomeCard: isHome,
     is_home_card: isHome,
-    placement: isHome ? 'customerHome' : (row.placement || 'ads'),
+    showOnProduct: isProduct,
+    show_on_product: isProduct,
+    isProductCard: isProduct,
+    is_product_card: isProduct,
+    placement: isHome ? 'customerHome' : (isProduct ? 'productList' : (row.placement || 'ads')),
   };
 }
 
 const createAd = async (req, res) => {
   try {
-    const { title, videoUrl, imageUrl, duration, role, target, audience, mediaType, type, base64, installButtonText, install_button_text, installLink, install_link, installButtonLink, showOnHome, show_on_home, isHomeCard, is_home_card, placement } = req.body;
+    const { title, videoUrl, imageUrl, duration, role, target, audience, mediaType, type, base64, installButtonText, install_button_text, installLink, install_link, installButtonLink, showOnHome, show_on_home, isHomeCard, is_home_card, showOnProduct, show_on_product, isProductCard, is_product_card, placement } = req.body;
 
     const finalInstallText = installButtonText || install_button_text || '';
     let finalInstallLink = installLink || install_link || installButtonLink || '';
     finalInstallLink = String(finalInstallLink).trim();
 
-    // ===== NEW - AdminPanel se Home Card wala checkbox padhna =====
-    // AdminPanel FormData se 'true' / 'false' String me aayega, is liye dono check kiya
     const finalShowOnHome = showOnHome === true || showOnHome === 'true' || show_on_home === true || show_on_home === 'true' || isHomeCard === true || isHomeCard === 'true' || is_home_card === true || is_home_card === 'true' || placement === 'customerHome';
-    const finalPlacement = finalShowOnHome ? 'customerHome' : (placement || 'ads');
+    const finalShowOnProduct = showOnProduct === true || showOnProduct === 'true' || show_on_product === true || show_on_product === 'true' || isProductCard === true || isProductCard === 'true' || is_product_card === true || is_product_card === 'true' || placement === 'productList' || placement === 'products' || placement === 'product';
+    const finalPlacement = finalShowOnHome ? 'customerHome' : (finalShowOnProduct ? 'productList' : (placement || 'ads'));
 
     let finalUrl = videoUrl || imageUrl || '';
     let publicId = '';
     const file = req.file || (Array.isArray(req.files) ? req.files[0] : (req.files?.file?.[0] || req.files?.media?.[0] || req.files?.video?.[0] || req.files?.image?.[0]));
     if (file) {
-      const finalType = finalShowOnHome ? 'image' : (mediaType || type || (file.mimetype?.includes('video') ? 'video' : 'image'));
+      const finalType = (finalShowOnHome || finalShowOnProduct) ? 'image' : (mediaType || type || (file.mimetype?.includes('video') ? 'video' : 'image'));
       const uploaded = await uploadToR2(file.buffer, finalType, file.originalname, file.mimetype);
       finalUrl = uploaded.secure_url;
       publicId = uploaded.public_id;
@@ -84,12 +92,9 @@ const createAd = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Video / Image nahi mila' });
     }
     const finalTarget = target || audience || role || 'both';
-    const finalMediaType = finalShowOnHome ? 'image' : (mediaType || type || (finalUrl.includes('.mp4') ? 'video' : 'image'));
+    const finalMediaType = (finalShowOnHome || finalShowOnProduct) ? 'image' : (mediaType || type || (finalUrl.includes('.mp4') ? 'video' : 'image'));
 
-    // ===== NEW - Supabase me Home Card wale column ke saath save =====
     let newAd = null;
-    let insertError = null;
-    // Pehle Home wale column ke saath try karo
     const { data: tryData, error: tryError } = await supabase.from('ads').insert([{
       title: title || 'Sponsored',
       media_url: finalUrl,
@@ -108,7 +113,6 @@ const createAd = async (req, res) => {
     }]).select().single();
 
     if (tryError) {
-      // Agar Supabase me column abhi nahi bana to purane tarike se save kar do - Ad to save ho jaye
       console.log('Home column nahi mila, purane tarike se save kar raha hun:', tryError.message);
       const { data: fallbackData, error: fallbackError } = await supabase.from('ads').insert([{
         title: title || 'Sponsored',
@@ -125,12 +129,9 @@ const createAd = async (req, res) => {
       }]).select().single();
       if (fallbackError) throw new Error(fallbackError.message);
       newAd = fallbackData;
-      insertError = null;
     } else {
       newAd = tryData;
     }
-
-    if (insertError) throw new Error(insertError.message);
 
     res.json({ success: true, message: 'Ad Supabase me save ho gaya', ad: formatAd(newAd) });
   } catch (e) {
@@ -143,9 +144,7 @@ router.post('/', upload.any(), createAd);
 router.post('/create', upload.any(), createAd);
 router.post('/upload', upload.any(), createAd);
 
-// ===== NEW - APP BACKGROUND VIDEO =====
-// Admin panel se video yahan upload hogi, app yahan se legi
-// ads table me hi save hogi, placement = 'appBackground'
+// ===== APP BACKGROUND VIDEO =====
 router.get('/background', async (req, res) => {
   try {
     const { data, error } = await supabase
@@ -170,7 +169,6 @@ router.get('/background', async (req, res) => {
     });
   } catch (e) {
     console.log('Background Video Get Error:', e.message);
-    // Column na ho to bhi app band na ho, video off bhej do
     res.json({ success: true, enabled: false, videoUrl: '', overlay: 0.78 });
   }
 });
@@ -179,7 +177,6 @@ router.post('/background', upload.any(), async (req, res) => {
   try {
     const { videoUrl, url, enabled, base64 } = req.body || {};
 
-    // Admin ne band kiya to purani background video off kar do
     if (enabled === false || enabled === 'false') {
       await supabase.from('ads').update({ is_active: false }).eq('placement', 'appBackground');
       return res.json({ success: true, enabled: false, videoUrl: '', message: 'Background video band ho gayi' });
@@ -202,7 +199,6 @@ router.post('/background', upload.any(), async (req, res) => {
       return res.status(400).json({ success: false, message: 'Background video nahi mili' });
     }
 
-    // Purani background video band karo, sirf nayi chalegi
     await supabase.from('ads').update({ is_active: false }).eq('placement', 'appBackground');
 
     const { data: newBg, error } = await supabase.from('ads').insert([{
@@ -230,6 +226,75 @@ router.post('/background', upload.any(), async (req, res) => {
   }
 });
 
+router.delete('/background', async (req, res) => {
+  try {
+    const { data: rows, error } = await supabase
+      .from('ads')
+      .select('*')
+      .eq('placement', 'appBackground');
+    if (error) throw new Error(error.message);
+
+    for (const row of (rows || [])) {
+      if (row.media_url) {
+        try { await deleteFromR2(row.media_url); } catch (e) { console.log('R2 se background delete nahi hui:', e.message); }
+      } else if (row.public_id) {
+        try { await deleteFromR2(row.public_id); } catch (e) {}
+      }
+    }
+
+    const { error: delError } = await supabase
+      .from('ads')
+      .delete()
+      .eq('placement', 'appBackground');
+    if (delError) throw new Error(delError.message);
+
+    res.json({
+      success: true,
+      enabled: false,
+      videoUrl: '',
+      message: 'Background video delete ho gayi',
+      deleted: (rows || []).length,
+    });
+  } catch (e) {
+    console.log('Background Video Delete Error:', e);
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
+// ===== NEW - ProductList ke ads sirf yahan se milengay =====
+router.get('/product', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('ads').select('*').eq('is_active', true).order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    const ads = (data || []).filter(a => isProductAd(a)).map(formatAd);
+    res.json({ success: true, ads: ads, data: ads });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+router.get('/product-list', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('ads').select('*').eq('is_active', true).order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    const ads = (data || []).filter(a => isProductAd(a)).map(formatAd);
+    res.json({ success: true, ads: ads, data: ads });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
+// ===== NEW - CustomerHome ke ads sirf yahan se milengay =====
+router.get('/home', async (req, res) => {
+  try {
+    const { data, error } = await supabase.from('ads').select('*').eq('is_active', true).order('created_at', { ascending: false });
+    if (error) throw new Error(error.message);
+    const ads = (data || []).filter(a => isHomeAd(a)).map(formatAd);
+    res.json({ success: true, ads: ads, data: ads });
+  } catch (e) {
+    res.status(500).json({ success: false, message: e.message });
+  }
+});
+
 router.get('/', async (req, res) => {
   try {
     const { data: ads, error } = await supabase.from('ads').select('*').order('created_at', { ascending: false });
@@ -248,8 +313,10 @@ router.get('/active', async (req, res) => {
     if (error) throw new Error(error.message);
 
     const ads = (allAds || []).filter(a => {
-      // Background video ad me kabhi na aaye
-      if (a.placement === 'appBackground') return false;
+      const p = a.placement || 'ads';
+      if (p !== 'ads') return false;
+      if (isHomeAd(a)) return false;
+      if (isProductAd(a)) return false;
       const roles = [a.role, a.target, a.audience];
       return roles.includes(role) || roles.includes('both') || roles.includes('all') || (role === 'shop' && roles.includes('shop'));
     }).map(formatAd);
