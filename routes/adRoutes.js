@@ -18,7 +18,6 @@ const uploadToR2 = async (buffer, mediaType, originalname, mimetype) => {
   return { secure_url: url, public_id: key };
 };
 
-// ===== Home + Product dono ka check =====
 function isHomeAd(row) {
   return row.show_on_home === true || row.show_on_home === 'true' || row.is_home_card === true || row.is_home_card === 'true' || row.placement === 'customerHome' || row.showOnHome === true || row.showOnHome === 'true';
 }
@@ -144,7 +143,6 @@ router.post('/', upload.any(), createAd);
 router.post('/create', upload.any(), createAd);
 router.post('/upload', upload.any(), createAd);
 
-// ===== APP BACKGROUND VIDEO =====
 router.get('/background', async (req, res) => {
   try {
     const { data, error } = await supabase
@@ -261,7 +259,6 @@ router.delete('/background', async (req, res) => {
   }
 });
 
-// ===== NEW - ProductList ke ads sirf yahan se milengay =====
 router.get('/product', async (req, res) => {
   try {
     const { data, error } = await supabase.from('ads').select('*').eq('is_active', true).order('created_at', { ascending: false });
@@ -272,6 +269,7 @@ router.get('/product', async (req, res) => {
     res.status(500).json({ success: false, message: e.message });
   }
 });
+
 router.get('/product-list', async (req, res) => {
   try {
     const { data, error } = await supabase.from('ads').select('*').eq('is_active', true).order('created_at', { ascending: false });
@@ -283,7 +281,6 @@ router.get('/product-list', async (req, res) => {
   }
 });
 
-// ===== NEW - CustomerHome ke ads sirf yahan se milengay =====
 router.get('/home', async (req, res) => {
   try {
     const { data, error } = await supabase.from('ads').select('*').eq('is_active', true).order('created_at', { ascending: false });
@@ -314,8 +311,8 @@ router.get('/active', async (req, res) => {
 
     const ads = (allAds || []).filter(a => {
       const p = a.placement || 'ads';
-      if (p !== 'ads') return false;
-      if (isHomeAd(a)) return false;
+      if (p === 'appBackground') return false;
+      if (p === 'productList') return false;
       if (isProductAd(a)) return false;
       const roles = [a.role, a.target, a.audience];
       return roles.includes(role) || roles.includes('both') || roles.includes('all') || (role === 'shop' && roles.includes('shop'));
